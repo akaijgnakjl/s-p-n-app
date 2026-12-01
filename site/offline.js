@@ -1,6 +1,6 @@
 // Replaced by the static build. The versioned module locates the app's root scope.
-const APP_VERSION = '0.9.28';
-const BUILD_ID = '377a5734da5cc6b0fb3f';
+const APP_VERSION = '0.9.29';
+const BUILD_ID = '63505be7e518a86ed180';
 const APP_BASE_RELATIVE = './';
 const APP_BASE = new URL(APP_BASE_RELATIVE, import.meta.url);
 

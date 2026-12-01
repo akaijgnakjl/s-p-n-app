@@ -6,7 +6,7 @@ import {tsMeasurements,tsLocationLabel} from '../report-data.js';
 /** Selection is handled by the caller; catalog cards never change project data themselves. */
 export function renderBoardChoices(selectedId, {selectable=true, formId=''}={}) {
   return `<div class="board-catalog" role="group" aria-label="黒板の形式一覧">${Object.values(BOARD_TEMPLATES).filter(item=>item.id!=='legacy-simple').map(item=>{
-    const content=`<img src="${esc(BOARD_ASSET_URLS[item.id])}" width="1167" height="876" alt="${esc(item.name)}の黒板見本"><strong>${esc(item.name)}</strong><small>${esc(item.sample)}</small>`;
+    const content=`<img src="${esc(BOARD_ASSET_URLS[item.id])}" width="1167" height="876" alt="${esc(item.name)}の黒板見本"><strong>${esc(item.name)}</strong>`;
     return selectable?button(content,{html:true,className:`board-choice${selectedId===item.id?' selected':''}`,attrs:{'data-board-choice':item.id,'data-board-form':formId||undefined,'aria-pressed':String(selectedId===item.id),'aria-label':`${item.name}の黒板を選ぶ`}}):button(`${content}<span class="hint keep">${esc(item.fields.map(field=>field.label).join('・'))}</span>`,{html:true,className:'board-choice board-choice--readonly',attrs:{'data-preview-board':item.id,'aria-label':`${item.name}の黒板を拡大`}});
   }).join('')}</div>`;
 }
@@ -62,6 +62,8 @@ export function renderHistoryPanel({photos,recordId}){
   return disclosure(`この記録の写真（原本 ${photos.length}枚）`,cards,{className:'panel review-panel',saveKey:`history-${recordId||'all'}`});
 }
 
+// 撮影完了の欄。撮り終えたらすぐ終われるよう、中央に「作業の終了」と「ギガファイル」を置く（下の「作業の終了」欄と同じ動き）。
 export function renderCaptureProgress({records,complete,missing,taken,unnecessary,total}){
-  return `<section class="summary-strip"><div><strong>撮影完了 ${complete} / ${records}記録</strong><p class="summary-breakdown"><span>残り ${missing}枠</span><span>／ 撮影済み ${taken}枠</span><span>／ 撮影不要 ${unnecessary}枠</span></p></div><progress class="summary-meter" max="${total||1}" value="${total-missing}" aria-label="撮影の進捗"></progress></section>`;
+  const finish=actions(button('保存を確認して作業を終了',{variant:'danger',attrs:{'data-action':'finish-work'}})+button('ギガファイル',{attrs:{'data-action':'open-gigafile','aria-label':'ギガファイル便（gigafile.nu）を開く'}}),{className:'summary-actions'});
+  return `<section class="summary-strip"><div><strong>撮影完了 ${complete} / ${records}記録</strong><p class="summary-breakdown"><span>残り ${missing}枠</span><span>／ 撮影済み ${taken}枠</span><span>／ 撮影不要 ${unnecessary}枠</span></p></div>${finish}<progress class="summary-meter" max="${total||1}" value="${total-missing}" aria-label="撮影の進捗"></progress></section>`;
 }

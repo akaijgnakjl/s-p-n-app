@@ -5,12 +5,17 @@ export function fitScale(width, height, availableWidth, availableHeight, { docum
   return Math.min(1,Math.max(0.01,fit));
 }
 export function boundedZoom(value) { return Math.min(3,Math.max(.25,Number.isFinite(value)?value:1)); }
+/** 2本指の拡大縮小：指の間隔の比で倍率を変える。下限は「画面に合わせる」倍率（大きな写真は0.25より小さい）まで。 */
+export function pinchZoom(startScale, startDistance, distance, minimum = .25) {
+  if (![startScale, startDistance, distance].every(value => Number.isFinite(value) && value > 0)) return startScale;
+  return Math.min(3, Math.max(Math.min(.25, minimum), startScale * distance / startDistance));
+}
 
 export function createPreviewViewer({onDocumentMove=()=>{}}={}) {
   const get=id=>document.getElementById(id);
   const dialog=get('previewDialog'),viewport=get('previewViewport'),stage=get('previewStage');
   let revision=0,kind='',image=null,url=null,documentFrame=null,placeholder=null,frameParent=null,frameNext=null,frameStyle=null;
-  let scale=1,naturalWidth=0,naturalHeight=0,trigger=null,oldOverflow='',frameScroll={x:0,y:0};
+  let scale=1,naturalWidth=0,naturalHeight=0,trigger=null,oldOverflow='',frameScroll={x:0,y:0},fitValue=.25,pinch=null;
   let frameLoad=null,cancelImageLoad=null;
   const imageControls=['zoomOut','zoomIn','zoomFit','zoomActual'];
 
@@ -36,7 +41,7 @@ export function createPreviewViewer({onDocumentMove=()=>{}}={}) {
   }
   function fit() {
     const area=dimensions();
-    if(image)applyScale(fitScale(naturalWidth,naturalHeight,area.width,area.height),{reset:true});
+    if(image){fitValue=fitScale(naturalWidth,naturalHeight,area.width,area.height);applyScale(fitValue,{reset:true});}
     else if(documentFrame?.contentDocument) {
       const page=documentFrame.contentDocument.querySelector('.page');
       const width=page?.offsetWidth||794;
@@ -132,6 +137,25 @@ export function createPreviewViewer({onDocumentMove=()=>{}}={}) {
   get('zoomIn').onclick=()=>applyScale(boundedZoom(scale+.25));
   get('zoomActual').onclick=()=>applyScale(1,{reset:true});
   get('zoomFit').onclick=fit;
+  // スマホ：写真を2本指で広げる・つまむと拡大縮小する（指の間の位置を中心に）。1本指はそのままスクロール。
+  const touchPoint=touch=>{const box=viewport.getBoundingClientRect();return {x:touch.clientX-box.left,y:touch.clientY-box.top};};
+  const touchDistance=(a,b)=>Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY);
+  viewport.addEventListener('touchstart',event=>{
+    if(!image||event.touches.length!==2)return;
+    const [a,b]=event.touches,pa=touchPoint(a),pb=touchPoint(b),mid={x:(pa.x+pb.x)/2,y:(pa.y+pb.y)/2};
+    pinch={distance:touchDistance(a,b),scale,contentX:(viewport.scrollLeft+mid.x)/scale,contentY:(viewport.scrollTop+mid.y)/scale};
+  },{passive:true});
+  viewport.addEventListener('touchmove',event=>{
+    if(!pinch||!image||event.touches.length!==2)return;
+    event.preventDefault();
+    const [a,b]=event.touches,pa=touchPoint(a),pb=touchPoint(b),mid={x:(pa.x+pb.x)/2,y:(pa.y+pb.y)/2};
+    scale=pinchZoom(pinch.scale,pinch.distance,touchDistance(a,b),fitValue);
+    image.style.width=`${Math.max(1,Math.round(naturalWidth*scale))}px`;
+    viewport.scrollLeft=pinch.contentX*scale-mid.x;viewport.scrollTop=pinch.contentY*scale-mid.y;
+    controls(true);
+  },{passive:false});
+  const endPinch=event=>{if(event.touches.length<2)pinch=null;};
+  viewport.addEventListener('touchend',endPinch);viewport.addEventListener('touchcancel',endPinch);
   dialog.addEventListener('keydown',event=>{
     if(event.target instanceof HTMLInputElement||event.ctrlKey||event.metaKey)return;
     if(['+','='].includes(event.key)){event.preventDefault();applyScale(boundedZoom(scale+.25));}

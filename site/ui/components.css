@@ -214,6 +214,8 @@ dialog::backdrop, .ui-dialog::backdrop { background: rgb(32 38 48 / .32); }
 .preview-dialog > .preview-help { flex: 0 0 auto; padding: 7px var(--space-5); border-bottom: 1px solid var(--border); background: var(--paper); }
 .preview-viewport { flex: 1 1 auto; min-width: 0; min-height: 0; padding: var(--space-6) max(var(--space-6), env(safe-area-inset-right)) max(var(--space-6), env(safe-area-inset-bottom)) max(var(--space-6), env(safe-area-inset-left)); overflow: auto; overscroll-behavior: contain; background: #111827; }
 .preview-viewport:focus-visible { outline: 2px solid var(--brand-line); outline-offset: -3px; }
+/* 写真の拡大表示：1本指のスクロールはそのまま、2本指の拡大縮小はアプリが受け取る（画面全体は拡大しない）。 */
+.preview-dialog:not(.is-document) .preview-viewport { touch-action: pan-x pan-y; }
 .preview-viewport .preview-help { color: #d0d5dd; }
 .preview-stage { display: flex; align-items: center; justify-content: center; width: max-content; min-width: 100%; min-height: 100%; margin: 0; }
 .preview-message { display: grid; place-content: center; min-height: 100%; max-width: 520px; margin: auto; padding: var(--space-6); color: #e4e7ec; font-size: var(--font-body); line-height: 1.7; text-align: center; white-space: pre-wrap; overflow-wrap: anywhere; }

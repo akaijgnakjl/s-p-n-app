@@ -45,6 +45,7 @@ body:not(.has-project) footer { max-width:640px; padding-inline:0; text-align:le
 .capacity-panel progress { width:100%; height:6px; margin-bottom:var(--space-2); }
 .summary-strip { display:flex; align-items:center; justify-content:space-between; gap:var(--space-4); margin-bottom:var(--space-3); padding:var(--space-3) var(--space-4); }
 .summary-strip > div { min-width:0; }
+.summary-strip > .summary-actions { flex:1 1 auto; justify-content:center; margin:0; }
 .summary-strip p { margin-top:var(--space-half); }
 .summary-breakdown { display:flex; flex-wrap:wrap; gap:0 var(--space-1); }
 .summary-meter { width:148px; height:8px; }
@@ -267,12 +268,16 @@ main, body.has-project main { padding:var(--space-3); }
 
 /* Editing feedback reserves its line box; toggling focus/error never adds a table row. */
 .board-catalog { display:grid; grid-template-columns:repeat(auto-fit,minmax(140px,1fr)); gap:var(--space-2); margin-block:var(--space-3); }
-.board-choice { display:flex; min-width:0; flex-direction:column; align-items:stretch; gap:var(--space-1); padding:var(--space-2); text-align:left; white-space:normal; }
+/* 黒板の選択は丸い透かしではなく、四角い枠で示す（選んだ黒板は太い枠と色付きの名前）。 */
+.board-choice { display:flex; min-width:0; flex-direction:column; align-items:stretch; gap:var(--space-1); padding:var(--space-2); text-align:left; white-space:normal; border:2px solid var(--border); border-radius:8px; background:var(--paper); }
+.board-choice:hover:not(:disabled) { border-color:var(--brand-line); background:var(--paper); }
 .board-choice img { display:block; width:100%; height:auto; aspect-ratio:4/3; object-fit:contain; }
 .board-choice strong, .board-choice small { overflow-wrap:anywhere; }
 .board-choice small { font-size:var(--font-caption); color:var(--muted); }
-.board-choice.selected { border:1px solid var(--brand); background:var(--brand-soft); }
-.board-choice--readonly { border:1px solid var(--border); border-radius:var(--control-radius); }
+.board-choice.selected, .board-choice.selected:hover:not(:disabled) { border:3px solid var(--brand); background:var(--brand-soft); box-shadow:0 0 0 2px var(--brand-soft); }
+.board-choice.selected strong::before { content:"✓ "; }
+.board-choice.selected strong { color:var(--brand-hover); }
+.board-choice--readonly { border:1px solid var(--border); border-radius:8px; }
 .sub-toolbar { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:var(--space-2); margin-bottom:var(--space-3); }
 .sub-toolbar-start { display:flex; align-items:center; flex-wrap:wrap; gap:var(--space-2); min-width:0; }
 /* 使い方：右側に目立つ枠付きボタン。押すと絵入りの手順を表示する。 */
