@@ -10,7 +10,7 @@ import {exportPhotos} from './photo-export.js';
 import {readTSScreenshot,createTSReader,tsStationPreview} from './ts-screenshot.js';
 import {applyTSScreenshot,matchTSTarget} from './ts-screenshot-data.js';
 import {setRouteSection,describeTargetDeletion,deleteTargets,setTSCommonFields,TS_COMMON_KEYS,setTSStationNotation,setGroupApplyBoard,renameTargets} from './workflow.js';
-import {relinkBoardDrafts} from './board-link.js';
+import {relinkBoardDrafts,linkedBoard,replacePhotoBoard} from './board-link.js';
 import { openStorage } from './storage.js';
 import { exportWorkPackage, importWorkPackage, PACKAGE_LIMITS } from './package.js';
 import {renameProject,renameGroup,updateTarget,saveRecordBoard,savePhotoBoard,describePhotoMove,movePhoto,describePhotoDelete,deletePhoto,setReportField,describeReportPaste,applyReportPaste,setReportSection,reviewReport} from './workflow.js';
@@ -417,6 +417,38 @@ function clearWork(message){
 function endTrialDialog(){
   if(pendingPhoto)throw new Error('未保存の写真があります。再試行か取消をしてから終了してください。');
   openDialog('お試しを削除して最初に戻る',`<p class="hint keep"><strong>本当に最初の画面に戻りますか？</strong></p><p class="dialog-note">お試しの内容（対象${project.targets.length}件・写真${project.photos.length}枚）をこの端末から消去し、工事を作る最初の画面に戻ります。消した内容は元に戻せません。残したい場合は「本番の工事にする」を使ってください。</p>`,async()=>{await clearWork('お試しを削除して、最初の画面に戻りました。');mode='field';activeGroupId='';activeTargetId='';activeRecordId='';selectedTargetIds.clear();window.scrollTo(0,0);},'削除して最初に戻る');
+}
+// 全記録対象の黒板をまとめて変更する。「変更する」にチェックした欄だけを変え、ほかの欄はそれぞれの記録のまま残す。
+// 工事名は工事名、路線名・記録対象名・撮影月日は自動で入るため、ここでは扱わない。
+const BULK_BOARD_FIELDS=Object.freeze([['note','作業内容（記入内容）'],['workType','工種'],['location','位置・工事場所'],['designSize','設計寸法'],['actualSize','実測寸法'],['attendee','立会人'],['remarks','備考'],['contractor','施工者・受注者']]);
+function bulkBoardDialog(){
+  const targets=project.targets.filter(target=>target.useCase!=='MMS');
+  if(!targets.length)throw new Error('黒板を使う記録対象がありません。');
+  const records=targets.reduce((count,target)=>count+target.records.length,0);
+  const row=(name,label,control)=>`<div class="bulk-board-row">${checkbox(`${label}を変更する`,{name:`use-${name}`,attrs:{'data-bulk-toggle':name}})}${control}</div>`;
+  const templateSelect=selectField('黒板の形式',optionItems(Object.values(BOARD_TEMPLATES).filter(item=>item.id!=='legacy-simple').map(item=>[item.id,item.name])),{name:'templateId',attrs:{disabled:true,'data-bulk-field':'templateId'}});
+  const fields=BULK_BOARD_FIELDS.map(([key,label])=>row(key,label,textareaField(label,{name:`value-${key}`,value:'',max:1000,required:false,rows:key==='remarks'||key==='note'?3:1,attrs:{disabled:true,'data-bulk-field':key}}))).join('');
+  openDialog('全記録対象の黒板を変更',`<p class="hint keep">変更したい欄の「変更する」にチェックすると入力できます。チェックした欄だけが、全記録対象（${targets.length}件・${records}記録、MMSを除く）の次の写真の黒板に入ります。チェックしていない欄は変わりません。空欄のままチェックすると、その欄を空にします。</p><div class="dialog-fields bulk-board-fields">${row('templateId','黒板の形式',templateSelect)}${fields}</div>${checkbox('撮影済みの写真の黒板にも反映する（変更前の黒板は履歴に残ります）',{name:'applyPhotos'})}<p class="dialog-note">工事名は工事名から、路線名・記録対象名・撮影月日は自動で入るため、ここでは変更しません。TS出来形の工種・位置・備考は決まった書き方のままです。</p>`,async data=>{
+    const changes={};let templateId=null;
+    if(data.get('use-templateId')==='on')templateId=String(data.get('templateId')||'');
+    for(const [key] of BULK_BOARD_FIELDS)if(data.get(`use-${key}`)==='on')changes[key]=String(data.get(`value-${key}`)??'');
+    if(!templateId&&!Object.keys(changes).length)throw new Error('変更する欄にチェックを入れてください。');
+    const withPhotos=data.get('applyPhotos')==='on';let photoCount=0;
+    await mutate(next=>{
+      for(const target of next.targets.filter(item=>item.useCase!=='MMS'))for(const record of target.records){
+        const base=record.boardDefaults;if(!base)continue;
+        record.boardDefaults=linkedBoard(next,record.id,createBoard(templateId||base.templateId,{...base.values,...changes}),{report:false});
+        if(!withPhotos)continue;
+        const active=new Set(record.slots.map(slot=>slot.activePhotoId));
+        for(const photo of next.photos.filter(item=>active.has(item.id)&&item.board&&!(target.useCase==='TS出来形(バリアフリー)'&&item.slot==='スマホスクリーンショット'))){
+          replacePhotoBoard(photo,linkedBoard(next,record.id,createBoard(templateId||photo.board.templateId,{...photo.board.values,...changes}),{report:false,preservePoint:true}));photoCount++;
+        }
+      }
+    },`全記録対象（${records}記録）の黒板を変更しました。${withPhotos?`撮影済みの写真${photoCount}枚の黒板も変更しました。`:''}`);
+    boardDrafts.clear();
+  },'チェックした欄を変更');
+  // 「変更する」にチェックした欄だけを入力できるようにする。
+  $('editorForm').onchange=event=>{const key=event.target.dataset?.bulkToggle;if(!key)return;const control=$('editorForm').querySelector(`[data-bulk-field="${key}"]`);if(control){control.disabled=!event.target.checked;if(event.target.checked)control.focus();}};
 }
 // 本番の工事を途中からお試しに切り替える。内容はそのままで、作業ZIPの保存を求めずに削除できるようになる。
 function switchToTrialDialog(){
@@ -1145,22 +1177,25 @@ function emptyView(){return renderInitialView({name:initialProjectName,routeName
 function projectHeader(){
   const groups=[['__all__','全路線'],...(project.targets.some(t=>!t.groupId)?[['','路線未設定（旧データ）']]:[]),...project.groups.map(g=>[g.id,g.name])].map(([id,label])=>({id,label,count:project.targets.filter(t=>id==='__all__'||t.groupId===(id||null)).length}));
   const models=project.targets.filter(t=>activeGroupId==='__all__'||t.groupId===(activeGroupId||null)).map(t=>{const slots=t.records.flatMap(r=>r.slots);return {id:t.id,useCase:t.useCase,taken:slots.filter(s=>s.status==='taken').length,required:slots.filter(s=>s.status!=='unnecessary').length,complete:slots.length>0&&slots.every(s=>['taken','unnecessary'].includes(s.status))};});
-  return renderProjectHeader({name:project.name,trial:isTrialMode(),storageAvailable:Boolean(storage),zipDirty:dirty,mode,groups,activeGroupId,progressHTML:mode==='field'?renderTargetTabs(models,activeTargetId,useCaseFilter):''});
+  return renderProjectHeader({name:project.name,trial:isTrialMode(),storageAvailable:Boolean(storage),zipDirty:dirty,mode,groups,activeGroupId,progressHTML:mode==='field'?renderTargetTabs(models,activeTargetId,useCaseFilter)+renderCaptureProgress(activeGroupId==='__all__'?summarize(project):summarize(project,activeGroupId||null)):''});
 }
+// 現場での撮影が済んだか（TS出来形のスマホスクリーンショットは現地では関係ないので数えない）。
+function fieldDone(target){const slots=target.records.flatMap(r=>r.slots).filter(slot=>slot.name!=='スマホスクリーンショット');return slots.length>0&&slots.every(slot=>['taken','unnecessary'].includes(slot.status));}
 function captureView({group,target,record,visible}){
-  const summary=activeGroupId==='__all__'?summarize(project):summarize(project,activeGroupId||null);
-  const allTargetModels=project.targets.filter(t=>activeGroupId==='__all__'||t.groupId===(activeGroupId||null)).map(t=>{const slots=t.records.flatMap(r=>r.slots),required=slots.filter(slot=>slot.status!=='unnecessary').length,taken=slots.filter(slot=>slot.status==='taken').length;return {id:t.id,name:t.name,useCase:t.useCase,recordCount:t.records.length,taken,required,complete:slots.length>0&&slots.every(slot=>['taken','unnecessary'].includes(slot.status))};});
+  const allTargetModels=project.targets.filter(t=>activeGroupId==='__all__'||t.groupId===(activeGroupId||null)).map(t=>{const slots=t.records.flatMap(r=>r.slots),required=slots.filter(slot=>slot.status!=='unnecessary').length,taken=slots.filter(slot=>slot.status==='taken').length;return {id:t.id,name:t.name,useCase:t.useCase,recordCount:t.records.length,taken,required,complete:slots.length>0&&slots.every(slot=>['taken','unnecessary'].includes(slot.status)),fieldDone:fieldDone(t)};});
+  const done=new Set(visible.filter(fieldDone).map(t=>t.id));
   const targetModels=allTargetModels.filter(t=>visible.some(v=>v.id===t.id));
   const picker=renderTargetPicker({targets:targetModels,selectedId:target?.id,selectedName:target?.name,useCaseFilter,onlyMissing,uses:visibleUseCases(project.targets.map(t=>t.useCase)),selectedIds:selectedTargetIds,open:matchMedia('(min-width: 761px)').matches});
   let selected,board='';
   if(record){
     const def=USE_CASES[target.useCase],remaining=def.categories.filter(c=>!target.records.some(r=>r.category===c));
     const tabs=record=>tabBar(target.records.map(r=>tabButton(`${def.categoryLabel}：${r.category}`,{selected:r.id===record.id,attrs:{'data-record':r.id}})).join('')+(remaining.length?button(`＋ ${def.categoryLabel}の記録を追加`,{className:'add-record',attrs:{'data-action':'add-record'}}):''),{label:def.categoryLabel,className:'record-tabs'});
-    selected=`<section class="panel"><span class="eyebrow">${esc(def.targetLabel)} / ${esc(target.useCase)}</span><div class="active-target-title"><div class="inline-name-label"><strong>${esc(target.name)}</strong></div>${button(`管理名の操作 ${targetToolsOpen?'▲':'▼'}`,{className:'target-tools-toggle',attrs:{'data-action':'toggle-target-tools','aria-expanded':String(targetToolsOpen),'aria-controls':'targetTools',title:'管理名・所属の訂正、まとめて変更、スクリーンショットの取り込みを表示します'}})}<div id="targetTools" class="target-tools${targetToolsOpen?' is-open':''}">${button('<span class="tool-icon" aria-hidden="true">✎</span>管理名・所属を訂正',{className:'tool-button',html:true,attrs:{'data-edit-target':target.id}})}${button(`<span class="tool-icon" aria-hidden="true">☰</span>管理名をまとめて変更（${visible.length}件）`,{className:'tool-button',html:true,attrs:{'data-action':'rename-visible-targets',title:'表示中の記録対象の管理名を、Excel等からの貼り付けでまとめて変更します'}})}${target.useCase==='TS出来形(バリアフリー)'?button('<span class="tool-icon" aria-hidden="true">⇪</span>スクリーンショットをまとめて取り込む',{className:'tool-button',html:true,attrs:{'data-action':'batch-ts-screenshots',title:'複数のスクリーンショットの計測箇所を読み取り、同じ管理名の記録対象へ振り分けます'}}):''}</div></div>${renderTargetNavigation(visible,target.id,{placement:'top'})}<p class="hint keep">${esc(locationLabel(group))} ／ ${esc(def.categoryLabel)}：${esc(record.category)}</p><p class="hint">区分を確認してから写真の種類を選んでください。</p>${tabs(record)}<div class="slot-list">${record.slots.map(slot=>slotHTML(record,slot)).join('')}</div>${target.useCase==='TS出来形(バリアフリー)'?renderTSReading(record):''}${workDatePanel()}${renderTargetNavigation(visible,target.id,{placement:'bottom'})}</section>`;
+    selected=`<section class="panel"><span class="eyebrow">${esc(def.targetLabel)} / ${esc(target.useCase)}</span><div class="active-target-title"><div class="inline-name-label"><strong>${esc(target.name)}</strong>${done.has(target.id)?'<span class="target-done-badge">✓ 撮影完了</span>':''}</div>${button(`管理名の操作 ${targetToolsOpen?'▲':'▼'}`,{className:'target-tools-toggle',attrs:{'data-action':'toggle-target-tools','aria-expanded':String(targetToolsOpen),'aria-controls':'targetTools',title:'管理名・所属の訂正、まとめて変更、スクリーンショットの取り込みを表示します'}})}<div id="targetTools" class="target-tools${targetToolsOpen?' is-open':''}">${button('<span class="tool-icon" aria-hidden="true">✎</span>管理名・所属を訂正',{className:'tool-button',html:true,attrs:{'data-edit-target':target.id}})}${button(`<span class="tool-icon" aria-hidden="true">☰</span>管理名をまとめて変更（${visible.length}件）`,{className:'tool-button',html:true,attrs:{'data-action':'rename-visible-targets',title:'表示中の記録対象の管理名を、Excel等からの貼り付けでまとめて変更します'}})}${target.useCase==='TS出来形(バリアフリー)'?button('<span class="tool-icon" aria-hidden="true">⇪</span>スクリーンショットをまとめて取り込む',{className:'tool-button',html:true,attrs:{'data-action':'batch-ts-screenshots',title:'複数のスクリーンショットの計測箇所を読み取り、同じ管理名の記録対象へ振り分けます'}}):''}</div></div>${renderTargetNavigation(visible,target.id,{placement:'top',done})}<p class="hint keep">${esc(locationLabel(group))} ／ ${esc(def.categoryLabel)}：${esc(record.category)}</p><p class="hint">区分を確認してから写真の種類を選んでください。</p>${tabs(record)}<div class="slot-list">${record.slots.map(slot=>slotHTML(record,slot)).join('')}</div>${target.useCase==='TS出来形(バリアフリー)'?renderTSReading(record):''}${workDatePanel()}${renderTargetNavigation(visible,target.id,{placement:'bottom',done})}</section>`;
     if(target.useCase==='MMS')board='<section class="panel"><p class="hint">MMSは作業前後の写真を原本のまま記録します。黒板・座標・施工区間・調書は不要です。</p></section>';
     else{const draft=boardDraft(record);board=renderBoardPanel({recordId:record.id,slotName:activeCaptureSlot,fieldsHTML:boardFields(draft.board,draft.applyBoard,false,{omitPoint:isTrial(target.useCase),fixedTS:target.useCase==='TS出来形(バリアフリー)',fixedDate:currentWorkDate()}),choicesHTML:renderBoardChoices(draft.board.templateId,{formId:'boardForm'}),trial:isTrial(target.useCase),noteAuto:draft.noteMode==='auto',applyBoard:draft.applyBoard,editing:boardDrafts.has(record.id),applyAll:applyBoardAll,scopeLabel:activeGroupId==='__all__'?'全路線':project.groups.find(g=>g.id===activeGroupId)?.name||'工事直下'});}
   }else selected=emptyState('記録対象を追加','用途と管理名を指定して登録します。施工区間は任意です。',{actions:button('記録対象を追加',{variant:'primary',attrs:{'data-action':'add-targets'}})});
-  return `${renderCaptureProgress(summary)}<div class="capture-layout">${picker}<div class="capture-main">${selected}${record?renderFinishWork():''}${board}</div></div>${record?historyPanel(record.id):''}`;
+  // 撮影完了の欄は画面上部の固定部分（作業の切替・路線・用途の下）に置く。下の「作業の終了」欄は撮影完了の欄と重なるので置かない。
+  return `<div class="capture-layout">${picker}<div class="capture-main">${selected}${board}</div></div>${record?historyPanel(record.id):''}`;
 }
 function slotHTML(record,slot){
   const photo=getSlotState(project,record.id,slot.name).photo,def=USE_CASES[getContext(project,record.id).target.useCase];
@@ -1493,11 +1528,13 @@ function handleWorkspaceClick(event) {
     if(button.dataset.action==='convert-trial'){convertTrialDialog();return;}
     if(button.dataset.action==='end-trial'){endTrialDialog();return;}
     if(button.dataset.action==='switch-to-trial'){switchToTrialDialog();return;}
+    if(button.dataset.action==='bulk-board'){bulkBoardDialog();return;}
     if(button.dataset.action==='toggle-target-tools'){targetToolsOpen=!targetToolsOpen;$('targetTools')?.classList.toggle('is-open',targetToolsOpen);button.setAttribute('aria-expanded',String(targetToolsOpen));button.textContent=`管理名の操作 ${targetToolsOpen?'▲':'▼'}`;return;}
     if (button.dataset.action === 'open') { $('openPackage').click(); return; }
     if (button.dataset.action === 'export') { run(savePackage); return; }
     if (button.dataset.action === 'add-group') { newGroupDialog(); return; }
-    if (button.dataset.action === 'add-targets') { addTargetsDialog(); return; }
+    // 「記録対象を選ぶ」の見出し（折りたたみ）の中の追加ボタンは、一覧を開閉せずに追加だけ行う。
+    if (button.dataset.action === 'add-targets') { if(button.closest('summary'))event.preventDefault(); addTargetsDialog(); return; }
     if (button.dataset.action === 'add-record') { addRecordDialog(); return; }
     if(button.dataset.action==='rename-project'){renameProjectDialog();return;}
     if(button.dataset.editGroup){renameGroupDialog(button.dataset.editGroup);return;}

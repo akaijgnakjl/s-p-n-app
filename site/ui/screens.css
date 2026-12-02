@@ -359,6 +359,37 @@ main, body.has-project main { padding:var(--space-3); }
 @media(max-width:760px) { .target-tools { margin-left:0; width:100%; } .target-tools .tool-button { flex:1 1 100%; justify-content:center; } }
 /* スマホでは3つの操作を「管理名の操作」ボタン1つにまとめ、押した時だけ表示する（PCでは常に表示）。 */
 .target-tools-toggle { display:none; }
+/* 撮影が済んだ記録対象（TSのスマホスクリーンショットは数えない）を緑色と「✓」で示す。 */
+.target-button.is-done { border-color:var(--success); background:var(--success-soft); color:var(--success); }
+.target-button.is-done.selected { box-shadow:inset 0 0 0 2px var(--success); }
+.target-done-mark { margin-right:4px; font-weight:800; color:var(--success); }
+.target-nav-current.is-done { background:var(--success-soft); box-shadow:inset 0 0 0 2px var(--success); }
+.target-done-label { font-size:12px; font-weight:700; color:var(--success); }
+.target-done-badge { display:inline-block; margin-left:8px; padding:2px 10px; border-radius:999px; background:var(--success); color:#fff; font-size:13px; font-weight:700; vertical-align:middle; white-space:nowrap; }
+/* 「記録対象を選ぶ」の見出しの追加ボタン（スマホで一覧を閉じている時用。PCは一覧の中の「＋ 追加」を使う）。 */
+.target-picker-add { margin-left:auto; flex:0 0 auto; min-height:36px; padding:4px 14px; border:1.5px solid var(--brand); background:var(--brand-soft); color:var(--brand-hover); font-weight:700; }
+@media(min-width:761px) { .target-picker-add { display:none; } }
+@media(max-width:760px) {
+  #targetPicker > summary { display:flex; align-items:center; gap:8px; }
+  #targetPicker > summary::before { content:"▶"; flex:0 0 auto; font-size:11px; color:var(--muted); }
+  #targetPicker[open] > summary::before { content:"▼"; }
+  #targetPicker > summary .disclosure-label { display:flex; flex:1 1 auto; min-width:0; align-items:center; gap:8px; }
+  #targetPicker > summary .disclosure-label > span:first-child { flex:0 0 auto; }
+  #targetPicker > summary .disclosure-label .target-picker-add { margin-left:auto; }
+}
+/* 撮影完了の欄は画面上部の固定部分の中に、上の枠と同じ幅で置く（常に表示し、下だけスクロール）。 */
+.workspace-sticky-nav > .summary-strip { margin:8px 0 0; }
+@media(max-width:760px) {
+  .workspace-sticky-nav > .summary-strip { flex-direction:row; flex-wrap:wrap; align-items:center; gap:6px 10px; padding:8px 10px; }
+  .workspace-sticky-nav > .summary-strip strong { font-size:15px; }
+  .workspace-sticky-nav > .summary-strip .summary-breakdown { display:none; }
+  .workspace-sticky-nav > .summary-strip .summary-actions { flex:1 1 auto; justify-content:flex-end; gap:6px; }
+  .workspace-sticky-nav > .summary-strip .summary-actions .button { min-height:34px; padding:4px 10px; font-size:12px; }
+  .workspace-sticky-nav > .summary-strip .summary-meter { order:3; flex:1 1 100%; height:6px; }
+}
+/* 全記録対象の黒板を変更：欄ごとに「変更する」のチェックと入力欄を並べる。 */
+.bulk-board-row { display:grid; gap:6px; padding:8px 0; border-bottom:1px solid var(--border); }
+.bulk-board-row :disabled { opacity:.55; }
 @media(max-width:760px) {
   .target-tools-toggle { display:inline-flex; flex:0 0 auto; margin-left:auto; border:1.5px solid var(--brand); background:var(--brand-soft); color:var(--brand-hover); font-weight:700; white-space:nowrap; }
   .target-tools-toggle[aria-expanded="true"] { background:var(--brand); color:#fff; }

@@ -261,8 +261,14 @@ function drawReferenceBoard(ctx, x, y, width, height, board) {
     ctx.restore();
   };
   const tsRemarks=board.templateId==='sample-2112'&&board.values.workType==='縁石工'&&board.values.remarks===`路線名：${board.values.route}\n\n延長（偏心量）\n\n出来形計測状況`;
+  // 寸法・立会（TS出来形以外）は、備考欄に作業内容と記録対象名（＋備考）を枠に収まるように入れる。
+  const tsBoard=board.values.workType==='縁石工'&&String(board.values.remarks||'').startsWith('路線名：');
+  const autoRemarks=board.templateId==='sample-2112'&&!tsBoard;
   for (const [key, region] of Object.entries(layout.fields)) {
-    if(key==='remarks'&&tsRemarks){
+    if(key==='remarks'&&autoRemarks){
+      const text=[board.values.note,board.values.point,board.values.remarks].map(value=>String(value||'').trim()).filter(Boolean).join('\n');
+      if(text)drawRegion(region,['note','point','remarks'],text);
+    }else if(key==='remarks'&&tsRemarks){
       const lines=[`路線名：${board.values.route}`,'延長（偏心量）','出来形計測状況'];
       const bands=[[29,16],[55,16],[84,13]];
       lines.forEach((text,index)=>drawRegion({...region,y:bands[index][0],h:bands[index][1]},[key],text,true));
