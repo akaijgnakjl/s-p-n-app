@@ -242,14 +242,16 @@ function drawReferenceBoard(ctx, x, y, width, height, board) {
     ctx.restore();
   };
   // 1行の欄（工事名・路線名・工種・撮影月日・位置など）は文字の高さを固定し、入らない行は横幅だけ縮める。改行がある時は全行が枠に入る高さにそろえる。
-  const drawCondensed = (region, key) => {
-    const text = boardText(key, board.values[key]).replace(/\r\n?/g, '\n');
+  const drawCondensed = (region, key, textOverride, keys = [key]) => {
+    const text = (textOverride ?? boardText(key, board.values[key])).replace(/\r\n?/g, '\n');
     if (!text.trim()) return;
+    // 1行の時は印字の項目名と文字の高さ・位置をそろえる（改行して2行以上にした時は、全行が枠に入る高さにする）。
+    if (region.ink && !text.trim().includes('\n')) return drawInk(region, keys, text.trim());
     const lines = text.split('\n');
     const bx = x + width * region.x / 100, by = y + height * region.y / 100;
     const bw = width * region.w / 100, bh = height * region.h / 100;
     const font = Math.min(width * region.font / 100, bh / (lines.length * 1.18)), lineHeight = font * 1.18;
-    if (font < Math.max(1, width / 200)) overflowFields.push(key);
+    if (font < Math.max(1, width / 200)) overflowFields.push(...keys.filter(name => board.values[name]));
     ctx.save();
     ctx.beginPath(); ctx.rect(bx, by, bw, bh); ctx.clip();
     ctx.fillStyle = '#fff'; ctx.textAlign = region.align; ctx.textBaseline = 'middle';
@@ -260,6 +262,22 @@ function drawReferenceBoard(ctx, x, y, width, height, board) {
     lines.forEach((line, index) => ctx.fillText(line, tx, firstY + index * lineHeight, bw));
     ctx.restore();
   };
+  // 工事名・路線名・施工者（受注者）は、黒板に印字された「工事名」「路線名」「施工者」「受注者」の文字と上端・下端（文字の高さと位置）をそろえ、長い時は横幅だけ縮める。
+  const drawInk = (region, keys, text) => {
+    const bx = x + width * region.x / 100, bw = width * region.w / 100;
+    const top = y + height * region.ink[0] / 100, bottom = y + height * region.ink[1] / 100;
+    ctx.save();
+    ctx.font = '100px sans-serif';
+    const sample = ctx.measureText('施工者受注者');
+    const ascent = sample.actualBoundingBoxAscent || 88, descent = sample.actualBoundingBoxDescent || 12;
+    const font = (bottom - top) * 100 / (ascent + descent);
+    ctx.beginPath(); ctx.rect(bx, y + height * region.y / 100, bw, height * region.h / 100); ctx.clip();
+    ctx.fillStyle = '#fff'; ctx.textAlign = region.align; ctx.textBaseline = 'alphabetic';
+    ctx.font = `${font}px sans-serif`;
+    const tx = region.align === 'center' ? bx + bw / 2 : region.align === 'right' ? bx + bw : bx;
+    ctx.fillText(text, tx, bottom - descent * font / 100, bw);
+    ctx.restore();
+  };
   const tsRemarks=board.templateId==='sample-2112'&&board.values.workType==='縁石工'&&board.values.remarks===`路線名：${board.values.route}\n\n延長（偏心量）\n\n出来形計測状況`;
   // 寸法・立会（TS出来形以外）は、備考欄に作業内容と記録対象名（＋備考）を枠に収まるように入れる。
   const tsBoard=board.values.workType==='縁石工'&&String(board.values.remarks||'').startsWith('路線名：');
@@ -267,7 +285,8 @@ function drawReferenceBoard(ctx, x, y, width, height, board) {
   for (const [key, region] of Object.entries(layout.fields)) {
     if(key==='remarks'&&autoRemarks){
       const text=[board.values.note,board.values.point,board.values.remarks].map(value=>String(value||'').trim()).filter(Boolean).join('\n');
-      if(text)drawRegion(region,['note','point','remarks'],text);
+      // 文字の高さはそのままで、1行に入らない時は横幅だけ縮める（工事名と同じ）。
+      if(text)drawCondensed(region,'remarks',text,['note','point','remarks']);
     }else if(key==='remarks'&&tsRemarks){
       const lines=[`路線名：${board.values.route}`,'延長（偏心量）','出来形計測状況'];
       const bands=[[29,16],[55,16],[84,13]];
@@ -275,7 +294,10 @@ function drawReferenceBoard(ctx, x, y, width, height, board) {
     }else if(!region.wrap)drawCondensed(region,key);
     else drawRegion(region, [key]);
   }
-  if (layout.stack) drawRegion(layout.stack, layout.stack.keys);
+  if (layout.stack?.condensed) {
+    const keys = layout.stack.keys;
+    drawCondensed(layout.stack, keys[0], keys.map(key => boardText(key, board.values[key]).trim()).filter(Boolean).join('\n'), keys);
+  } else if (layout.stack) drawRegion(layout.stack, layout.stack.keys);
   if (overflowFields.length) {
     ctx.strokeStyle = '#ffbc72'; ctx.lineWidth = Math.max(2, width / 150);
     ctx.strokeRect(x, y, width, height);
