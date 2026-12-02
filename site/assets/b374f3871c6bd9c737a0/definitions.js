@@ -26,3 +26,7 @@ export const GROUP_KINDS = Object.freeze(['路線', '工区', '施工箇所', '�
 export const LIMITS = Object.freeze({ photos: 500, totalBytes: 1_000_000_000, imageBytes: 20 * 1024 * 1024, pixels: 40_000_000, side: 16_000, targets: 2000, groups: 50 });
 /** 保持上限と独立した、1回の簡易帳票に埋め込める採用写真の上限。 */
 export const OUTPUT_LIMITS = Object.freeze({ embeddedPhotos: 500, embeddedBytes: 480 * 1024 * 1024 });
+/** 使わない用途（新しく登録する時の選択肢や絞り込みに出さない）。登録済みのデータや作業ZIPは今までどおり扱う。 */
+export const HIDDEN_USE_CASES = Object.freeze(['現密', 'コア密']);
+/** 画面に出す用途。present に入っている用途（工事に登録済みのもの）は非表示の用途でも出す。 */
+export const visibleUseCases = (present = []) => Object.keys(USE_CASES).filter(useCase => !HIDDEN_USE_CASES.includes(useCase) || present.includes(useCase));

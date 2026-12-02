@@ -1,4 +1,5 @@
 import { USE_CASES } from './model.js';
+import { visibleUseCases } from './definitions.js';
 import { LIMITS, OUTPUT_LIMITS } from './definitions.js';
 import {formatBytes} from './limits.js';
 import { reportReviewState, reportMissingFields, sectionLabel, getReportItemName, effectiveReportSection,visibleReportColumns } from './report-data.js';
@@ -64,7 +65,7 @@ export function renderOutputView(project, { groupId = '__all__', useCase = '', s
   const issues = model?.issues || [];
   const selectedPhotoCount = model?.selectedPhotoIds.length ?? 0, outputTooLarge = selectedPhotoCount > OUTPUT_LIMITS.embeddedPhotos;
   const stepper = tabBar([['outputRange', '1 出力範囲'], ['outputChecks', '2 不足を確認'], ['outputResult', '3 プレビュー・印刷']].map(([id, label]) => `<a href="#${id}">${label}</a>`).join(''), { role: 'navigation', className: 'output-stepper', label: '出力の手順' });
-  const settings = `<div id="outputRange" class="output-settings">${selectField('所属', option('__all__', 'すべて', groupId === '__all__') + option('', '工事直下（グループなし）', !groupId) + project.groups.map(group => option(group.id, `${group.kind}：${group.name}`, group.id === groupId)).join(''), { id: 'outputGroup' })}${selectField('用途', option('', 'すべての用途', !useCase) + Object.keys(USE_CASES).map(name => option(name, name, name === useCase)).join(''), { id: 'outputUse' })}</div>`;
+  const settings = `<div id="outputRange" class="output-settings">${selectField('所属', option('__all__', 'すべて', groupId === '__all__') + option('', '工事直下（グループなし）', !groupId) + project.groups.map(group => option(group.id, `${group.kind}：${group.name}`, group.id === groupId)).join(''), { id: 'outputGroup' })}${selectField('用途', option('', 'すべての用途', !useCase) + visibleUseCases(project.targets.map(target => target.useCase)).map(name => option(name, name, name === useCase)).join(''), { id: 'outputUse' })}</div>`;
   const recordButtons = actions(button('すべて選択', { attrs: { 'data-action': 'output-all' } }) + button('選択を解除', { attrs: { 'data-action': 'output-none' } }), { className: 'actions' });
   const recordList = `<div class="output-record-list">${rows.map(({ target, record, group }) => checkbox(`${target.name} ／ ${target.useCase} ／ ${record.category}`, { checked: selectedIds.has(record.id), attrs: { 'data-output-record': record.id }, description: group ? `${group.kind}：${group.name}` : '工事直下' })).join('') || '<p class="hint keep">対象の記録がありません。</p>'}</div>`;
   const records = disclosure(`出力する記録：${chosen.length} / ${rows.length}記録`, recordButtons + recordList, { className: 'output-records', saveKey: 'output-records' });

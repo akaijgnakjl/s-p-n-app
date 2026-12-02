@@ -1,4 +1,5 @@
 import { USE_CASES, getSlotState } from './model.js';
+import { visibleUseCases } from './definitions.js';
 import { reportReviewState } from './report-data.js';
 import { dateState, workDateLabel as defaultWorkDateLabel } from './dates.js';
 import { escapeHTML, attrs, button, textField, selectField, checkbox, disclosure, panelHeading, badge, tabButton, tabBar, emptyState, photoMeta, actions } from './ui/components.js';
@@ -122,7 +123,7 @@ export function renderOrganizeView({ project, state = createOrganizeState(), esc
     [current.reportStatus, '調書', REPORT_LABELS[current.reportStatus] ?? current.reportStatus],
     [current.onlyMissing, '撮影不足', 'この記録に不足あり'],
   ].filter(([enabled]) => enabled);
-  const basicControls = `<div class="filter-grid organize-basic-filters">${textField('管理名・原本名で検索', { type: 'search', value: current.query, max: null, required: false, className: 'filter-query', attrs: { 'data-organize-filter': 'query', placeholder: '例：TA1、IMG_001', autocomplete: 'off' } })}${select('useCase', '用途', [['', 'すべての用途'], ...Object.keys(USE_CASES).map(value => [value, value])])}</div>`;
+  const basicControls = `<div class="filter-grid organize-basic-filters">${textField('管理名・原本名で検索', { type: 'search', value: current.query, max: null, required: false, className: 'filter-query', attrs: { 'data-organize-filter': 'query', placeholder: '例：TA1、IMG_001', autocomplete: 'off' } })}${select('useCase', '用途', [['', 'すべての用途'], ...visibleUseCases(project.targets.map(target => target.useCase)).map(value => [value, value])])}</div>`;
   const advancedControls = select('groupId', '所属', [['__all__', 'すべての所属'], ['', '工事直下（グループなし）'], ...project.groups.map(group => [group.id, locationLabel(group)])])
     + select('category', categoryLabel, [['', 'すべての区分'], ...categories.map(value => [value, value])])
     + select('slot', '写真の種類', [['', 'すべての種類'], ...slots.map(value => [value, value])])
