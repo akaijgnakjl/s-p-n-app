@@ -119,7 +119,7 @@ export function defaultChoice(id) { return id === 'name' || id === 'route' || id
 
 /**
  * 選んだとおりに工事へ入れる（project をその場で変える）。どの変更も工事のふつうの検証を通す。
- * choices.pick[id] = 'seika' | 'photo'、choices.include[c0] = true/false（基準点を入れるか）。
+ * choices.pick[id] = 'seika' | 'photo'、choices.include[c0] = true/false（基準点を入れるか。決めていなければ新点は入れる・既知点は入れない）。
  */
 export function applyLinkPlan(project, plan, { pick = {}, include = {} } = {}) {
   validateProject(project);
@@ -153,7 +153,7 @@ export function applyLinkPlan(project, plan, { pick = {}, include = {} } = {}) {
     setFields(target, item.rows);
   };
   for (const item of plan.benches) place(item, '仮BM', BENCH_FIELDS, `${item.key}:name`);
-  for (const item of plan.controls) if (include[item.key] ?? true) place(item, '基準点', CONTROL_FIELDS, null);
+  for (const item of plan.controls) if (include[item.key] ?? !item.known) place(item, '基準点', CONTROL_FIELDS, null);
   const sectionRows = plan.section.rows.filter(row => row.state === 'new' || use(row.id));
   if (sectionRows.length) {
     const next = { start: '', end: '', excluded: '', notation: 'SP', ...(plan.section.current || {}) };
