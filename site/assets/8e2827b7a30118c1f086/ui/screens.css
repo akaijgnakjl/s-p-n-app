@@ -109,6 +109,15 @@ body:not(.has-project) footer { max-width:640px; padding-inline:0; text-align:le
 .header-tools .button { min-height:36px; padding-inline:var(--space-3); }
 .header-tools #helpToggle[aria-pressed="true"] { background:var(--brand-soft); border-color:var(--brand-line); }
 .header-tools .button, .site-header .brand { white-space:nowrap; }
+/* 成果作成（EX）との連携。つながっていない時は何も出さない。 */
+.seika-link-status { padding:var(--space-1) 9px; border:1px solid #b7d9c0; border-radius:6px; background:#eaf6ee; color:#1d6b38; font-size:var(--font-caption); white-space:nowrap; }
+.seika-plan td.seika-choice { white-space:nowrap; }
+.seika-plan td.seika-choice label { margin-right:var(--space-2); }
+.seika-plan td.seika-new { color:#1d6b38; font-weight:700; }
+.seika-plan tr.seika-differs td { background:var(--warning-soft); }
+.seika-plan tr.seika-name-warning td:first-child { color:var(--warning); font-weight:700; }
+.seika-bulk { margin:var(--space-3) 0; }
+.seika-control { margin-top:var(--space-3); }
 @media (max-width:480px) { .header-tools { gap:var(--space-1); } .header-tools .button { min-height:32px; padding-inline:var(--space-2); font-size:12px; } .header-tools .version { display:none; } }
 /* 説明文は「説明」ボタンを押した時だけ出す。入力不足・保存状況など作業に必要な表示（id・role・keep付き）とダイアログ内は常に出す。 */
 body:not(.show-help) main :is(.hint, .board-caption, .dialog-note, .ui-section-note):not([id]):not([role]):not(.keep):not(dialog *),

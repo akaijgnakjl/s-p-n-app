@@ -28,6 +28,9 @@ import {detailHero,detailSection,renderDateDetails,photoTimeline,photoPagination
 import {renderTargetPicker,renderTargetTabs,renderPhotoSlot,renderBoardPanel,renderHistoryPanel,renderCaptureProgress,renderBoardChoices,renderTargetNavigation,renderTSReading} from './ui/field-view.js';
 import {renderProjectHeader,renderCapacity,renderWorkDate,renderInitialView,renderProjectSetupFields,renderHandoff,renderFinishWork} from './ui/project-view.js';
 import {mountAppShell} from './ui/shell.js';
+import {createSeikaLink} from './seika-link.js';
+import {readOutbox,buildLinkPlan,applyLinkPlan,buildReport} from './seika-link-data.js';
+import {renderLinkPlan} from './ui/seika-link-view.js';
 import {renderGuide} from './ui/guide.js';
 import {createNotifications} from './ui/notifications.js';
 import {createFloatingDisclosures} from './ui/floating.js';
@@ -103,8 +106,42 @@ let resumeSaveState = {state:'idle',error:null};
 const sessionSaver=createSessionSaver({
   read:()=>project&&storage&&!busy&&!restoringSession?{projectId:project.id,session:sessionSnapshot(project)}:null,
   write:({projectId,session})=>storage.saveSession(projectId,session),
-  onStatus:value=>{if(value.state==='pending'&&resumeSaveState.state==='failed')return;resumeSaveState=value;renderResumeStatus();},
+  onStatus:value=>{if(value.state==='saved')seikaLink.projectChanged(seikaKey());if(value.state==='pending'&&resumeSaveState.state==='failed')return;resumeSaveState=value;renderResumeStatus();},
 });
+
+// 成果作成（測量管理システムEX）との連携。この PC の 127.0.0.1 だけにつなぎ、EX が閉じていれば何もしない。
+const seikaKey=()=>project?`${project.id}:${project.updatedAt}`:'';
+const seikaLink=createSeikaLink({
+  onChange:renderSeikaLink,getKey:seikaKey,
+  getReport:()=>buildReport(project,{appVersion:document.querySelector('meta[name="app-version"]')?.content||project?.appVersion||'',groupId:activeGroupId==='__all__'?null:activeGroupId||null,lastApplied:seikaLink.lastApplied(project?.id)}),
+});
+function renderSeikaLink(state){
+  const status=$('seikaLinkStatus'),notice=$('seikaLinkNotice');if(!status||!notice)return;
+  status.hidden=!state.connected;status.title=state.connected?`${state.app||'成果作成'} ${state.ver}`.trim():'';
+  notice.hidden=!state.pendingId;
+}
+const seikaGroupId=()=>activeGroupId==='__all__'?null:activeGroupId||null;
+async function openSeikaOutbox(){
+  if(isTrialMode())throw new Error('お試し中は成果作成のデータを入れられません。本番の工事にしてから確かめてください。');
+  const raw=await seikaLink.fetchOutbox();
+  if(!raw)throw new Error('成果作成に送られたデータがありません。成果作成で「写真帳へ送る」を押してください。');
+  const outbox=readOutbox(raw),plan=buildLinkPlan(project,outbox,{activeGroupId:seikaGroupId()});
+  openDialog('成果作成から届いたデータ',renderLinkPlan(plan,outbox,{projectName:project?.name||''}),async data=>{
+    requireSavedNames();
+    const pick={},include={};
+    for(const [name,value] of data)if(name.startsWith('pick:'))pick[name.slice(5)]=String(value);
+    for(const item of plan.controls)include[item.key]=data.has(`inc:${item.key}`);
+    const created=!project;
+    if(created)await startNewProject(outbox.project.name||outbox.from.site||'成果作成の工事',outbox.project.route||'路線');
+    // 開いている間に工事が変わっていても、今の工事で比べ直してから入れる。
+    const current=buildLinkPlan(project,outbox,{activeGroupId:seikaGroupId()});
+    let result=null;
+    await mutate(next=>{result=applyLinkPlan(next,current,{pick,include});});
+    const acked=await seikaLink.ack(outbox.id,project.id);
+    notify(`${created?'工事を開いていなかったので、成果作成の工事名・路線名で新しい工事を作りました。':''}成果作成のデータを入れました（新しい点 ${result.created}・名前の変更 ${result.renamed}・値 ${result.fields}${result.section?'・施工区間':''}）。${acked?'':'成果作成へ受け取ったことを知らせられませんでした。'}`);
+    for(const note of result.notes)notify(note,true);
+  },'入れる');
+}
 
 function draftCounts(){return nameDrafts.size+boardDrafts.size+reportDrafts.size+(pendingPaste?1:0);}
 function renderResumeStatus(){
@@ -1354,6 +1391,12 @@ $('endTrialQuick').onclick = () => { if(project?.trial===true)endTrialDialog(); 
 $('exportPackage').onclick = () => run(savePackage);
 $('cancelOperation').onclick=()=>{if(activeOperation){activeOperation.abort();$('cancelOperation').disabled=true;showProgress('取り消し中…');}};
 $('closeDialog').onclick = $('cancelDialog').onclick = () => $('editorDialog').close();
+$('seikaLinkNotice').onclick = () => run(openSeikaOutbox);
+$('dialogBody').addEventListener('click', event => {
+  const all = event.target.closest('[data-seika-all]'), skip = event.target.closest('[data-seika-dismiss]');
+  if (all) { $('dialogBody').querySelectorAll(`input[type="radio"][name^="pick:"][value="${all.dataset.seikaAll}"]`).forEach(input => { input.checked = true; }); modalEdited = true; }
+  if (skip && !busy) { seikaLink.dismiss(skip.dataset.seikaDismiss); $('editorDialog').close(); notify('今回のデータは入れませんでした。成果作成でもう一度送ると、また知らせます。'); }
+});
 $('editorDialog').addEventListener('cancel',event=>{if(busy)event.preventDefault();});
 $('editorDialog').addEventListener('close',()=>{if(pendingCapture?.paste)pendingCapture=null;if(portraitPromptOpen){portraitPromptOpen=false;if(pendingPhoto&&!pendingPhoto.portraitOk)discardPortraitPhoto();}});
 $('editorForm').onsubmit = async event => {
@@ -1702,6 +1745,7 @@ async function start() {
   offlineManager.start().catch(error=>notify(`圏外の準備状況を確認できません：${error.message}`,true));
   busy = false;
   render();
+  seikaLink.start();
   if(resume){
     const {view}=resume;
     if(view.drawerPhotoId)openPhotoDrawer(view.drawerPhotoId);

@@ -1,0 +1,37 @@
+import { escapeHTML as esc, button, checkbox } from './components.js';
+import { defaultChoice } from '../seika-link-data.js';
+
+const choiceCell = id => {
+  const selected = defaultChoice(id);
+  return `<td class="seika-choice">${[['seika', '成果作成'], ['photo', '写真帳']].map(([value, label]) => `<label><input type="radio" name="pick:${esc(id)}" value="${value}"${selected === value ? ' checked' : ''}> ${label}</label>`).join('')}</td>`;
+};
+const valueRow = (point, row) => `<tr${row.state === 'differs' ? ' class="seika-differs"' : ''}><td>${esc(point)}</td><td>${esc(row.label)}</td><td>${esc(row.photo || '（空）')}</td><td>${esc(row.seika)}</td>${row.state === 'new' ? '<td class="seika-new">新しく入る</td>' : choiceCell(row.id)}</tr>`;
+const table = rows => rows ? `<div class="paste-preview seika-plan"><table><tr><th>点</th><th>項目</th><th>写真帳の値</th><th>成果作成の値</th><th>どちらを使う</th></tr>${rows}</table></div>` : '';
+
+function pointRows(item, label) {
+  const rows = [];
+  if (item.isNew) rows.push(`<tr><td>${esc(item.seikaName)}</td><td>点名</td><td>（写真帳に無い）</td><td>${esc(item.seikaName)}</td><td class="seika-new">新しく作る</td></tr>`);
+  if (item.nameDiffers) rows.push(`<tr class="seika-differs seika-name-warning"><td>⚠ ${esc(item.photoName)}</td><td>点名が違う</td><td>${esc(item.photoName)}</td><td>${esc(item.seikaName)}</td>${choiceCell(`${item.key}:name`)}</tr>`);
+  for (const row of item.rows) rows.push(valueRow(item.photoName || item.seikaName || label, row));
+  return rows.join('');
+}
+
+/** 成果作成から送られた中身の確認画面（入れる前の一覧）。 */
+export function renderLinkPlan(plan, outbox, { projectName = '' } = {}) {
+  const sentAt = outbox.sentAt && Number.isFinite(Date.parse(outbox.sentAt)) ? new Date(outbox.sentAt).toLocaleString('ja-JP') : '';
+  const intro = `<p class="hint keep">成果作成${outbox.from.site ? `（${esc(outbox.from.site)}）` : ''}から${sentAt ? ` ${esc(sentAt)} に` : ''}送られたデータです。${plan.newProject ? '' : `今開いている工事「${esc(projectName)}」へ入れます。`}</p>`;
+  const created = plan.newProject ? `<p class="notice warning">工事を開いていません。「入れる」を押すと、工事名「${esc(plan.name.seika || '成果作成の工事')}」・路線名「${esc(plan.route.seika || '路線')}」で新しい工事を自動で作ってから入れます。</p>` : '';
+  const heads = [];
+  if (plan.name.differs) heads.push(`<tr class="seika-differs"><td>⚠ 工事名が違う</td><td>${esc(plan.name.photo)}</td><td>${esc(plan.name.seika)}</td>${choiceCell('name')}</tr>`);
+  if (plan.route.differs) heads.push(`<tr class="seika-differs"><td>⚠ 路線名が違う</td><td>${esc(plan.route.photo)}</td><td>${esc(plan.route.seika)}</td>${choiceCell('route')}</tr>`);
+  const names = heads.length ? `<h3>工事名・路線名</h3><p class="notice warning">工事名・路線名が成果作成と違います。どちらを使うか選んでください。</p><div class="paste-preview seika-plan"><table><tr><th>項目</th><th>写真帳</th><th>成果作成</th><th>どちらを使う</th></tr>${heads.join('')}</table></div>` : '';
+  const benchWarnings = plan.benches.some(item => item.nameDiffers) ? '<p class="notice warning">点名が成果作成と違う仮ベンチがあります（⚠ の行）。どちらの名前にするか選んでください。</p>' : '';
+  const benchRows = plan.benches.map(item => pointRows(item, '仮ベンチ')).join('');
+  const benches = plan.benches.length ? `<h3>仮ベンチ（${plan.benches.length}点）</h3>${benchWarnings}${benchRows ? table(benchRows) : '<p class="hint keep">違いはありません。</p>'}` : '';
+  const controls = plan.controls.length ? `<h3>基準点（${plan.controls.length}点）</h3><p class="hint keep">入れる点にチェックを付けてください。</p><div class="seika-controls">${plan.controls.map(item => `<div class="seika-control">${checkbox(`${item.seikaName}${item.isNew ? '（写真帳に無い・新しく作る）' : item.rows.length ? `（違い ${item.rows.length}件）` : '（違いなし）'}`, { name: `inc:${item.key}`, checked: true })}${item.rows.length ? table(item.rows.map(row => valueRow(item.photoName || item.seikaName, row)).join('')) : ''}</div>`).join('')}</div>` : '';
+  const sectionRows = plan.section.rows.map(row => valueRow('施工区間', row)).join('');
+  const section = sectionRows ? `<h3>施工区間</h3>${table(sectionRows)}` : '';
+  const bulk = `<div class="ui-actions seika-bulk">${button('全部 成果作成に', { attrs: { 'data-seika-all': 'seika' } })}${button('全部 写真帳のまま', { attrs: { 'data-seika-all': 'photo' } })}${button('今は入れない', { attrs: { 'data-seika-dismiss': outbox.id } })}</div>`;
+  const nothing = !names && !benchRows && !plan.controls.length && !sectionRows ? '<p class="hint keep">写真帳との違いはありません。「入れる」を押すと、受け取ったことを成果作成へ知らせます。</p>' : '';
+  return `${intro}${created}${bulk}${names}${benches}${controls}${section}${nothing}<p class="dialog-note">空いている欄には成果作成の値が入ります（「新しく入る」）。成果作成で分からない値（空）は、写真帳の値をそのまま残します。</p>`;
+}
