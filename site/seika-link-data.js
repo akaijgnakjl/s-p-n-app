@@ -2,7 +2,7 @@
  * 成果作成（測量管理システムEX）との連携の中身。画面や通信は持たない（テストできる部分だけ）。
  * 取り決め：成果作成\写真帳連携.md v1。送られた値は一覧で確かめてから、工事のふつうの変更として入れる。
  */
-import { addGroup, addTargets, validateProject } from './model.js';
+import { addGroup, addTargets, setSlotStatus, validateProject } from './model.js';
 import { renameProject, renameGroup, updateTarget, setReportField, setRouteSection } from './workflow.js';
 import { STATION_NOTATIONS, constructionSection } from './report-data.js';
 
@@ -46,7 +46,7 @@ export function readOutbox(raw) {
     from: { app: str(raw.from?.app, 'アプリ名', 100), ver: str(raw.from?.ver, '版', 30), site: str(raw.from?.site, '現場名', 300) },
     project: { name: str(project.name, '工事名', 100), route: str(project.route, '路線名'), section: Object.fromEntries(['start', 'end', 'excluded', 'notation', 'length'].map(name => [name, str(section[name], '施工区間', 30)])) },
     benches: list(raw.benches, '仮ベンチ').map(item => ({ name: str(item.name, '仮ベンチの点名'), no: Number.isSafeInteger(item.no) && item.no >= 0 ? item.no : null, station: str(item.station, '測点'), position: str(item.position, '位置'), height: str(item.height, '高さ'), remarks: str(item.remarks, '備考') })),
-    controls: list(raw.controls, '基準点').map(item => ({ name: str(item.name, '基準点の点名'), x: str(item.x, 'X座標'), y: str(item.y, 'Y座標'), h: str(item.h, '高さ'), kind: str(item.kind, '点の種類') })),
+    controls: list(raw.controls, '基準点').map(item => ({ name: str(item.name, '基準点の点名'), x: str(item.x, 'X座標'), y: str(item.y, 'Y座標'), h: str(item.h, '高さ'), kind: str(item.kind, '点の種類'), need: item.need !== false, category: ['新設', '検測'].includes(item.category) ? item.category : (item.need === false ? '検測' : '新設') })),
   };
 }
 
@@ -99,7 +99,7 @@ export function buildLinkPlan(project, outbox, { activeGroupId = null } = {}) {
   const controls = sent.controls.map((item, index) => {
     if (!item.name) return null;
     const target = controlTargets[position++];
-    return { key: `c${index}`, sent: item, targetId: target?.id ?? null, photoName: target?.name ?? '', seikaName: item.name, isNew: !target, rows: rowsFor(`c${index}`, CONTROL_FIELDS, fieldsOf(target), item) };
+    return { key: `c${index}`, sent: item, known: item.need === false, category: item.category, targetId: target?.id ?? null, photoName: target?.name ?? '', seikaName: item.name, isNew: !target, rows: rowsFor(`c${index}`, CONTROL_FIELDS, fieldsOf(target), item) };
   }).filter(Boolean);
   const current = group?.reportSection ?? null, section = { ...sent.project.section };
   if (section.notation && !STATION_NOTATIONS.includes(section.notation)) section.notation = '';
@@ -140,8 +140,11 @@ export function applyLinkPlan(project, plan, { pick = {}, include = {} } = {}) {
     let target;
     if (item.isNew) {
       const values = Object.fromEntries(fields.map(([field, , source]) => [field, item.sent[source]]).filter(([, value]) => value));
-      [target] = addTargets(project, { useCase, groupId: ensureGroup(), names: [item.seikaName] }); result.created++;
+      // 作業段階：仮BM は新設、基準点は新点＝新設・既知点＝検測（成果作成から）
+      [target] = addTargets(project, { useCase, groupId: ensureGroup(), names: [item.seikaName], category: useCase === '基準点' ? item.category || '新設' : undefined }); result.created++;
       for (const record of target.records) for (const [field, value] of Object.entries(values)) setReportField(project, record.id, field, value);
+      // 既知点は写真が要らない：撮影不要として入れる（あとで撮るときは枠を戻せる）
+      if (item.known) { for (const record of target.records) for (const slot of record.slots) setSlotStatus(project, record.id, slot.name, 'unnecessary', '既知点のため写真は不要（成果作成から）'); result.notNeeded = (result.notNeeded || 0) + 1; }
       result.fields += Object.keys(values).length;
       return;
     }

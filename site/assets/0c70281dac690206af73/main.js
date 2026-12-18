@@ -138,7 +138,7 @@ async function openSeikaOutbox(){
     let result=null;
     await mutate(next=>{result=applyLinkPlan(next,current,{pick,include});});
     const acked=await seikaLink.ack(outbox.id,project.id);
-    notify(`${created?'工事を開いていなかったので、成果作成の工事名・路線名で新しい工事を作りました。':''}成果作成のデータを入れました（新しい点 ${result.created}・名前の変更 ${result.renamed}・値 ${result.fields}${result.section?'・施工区間':''}）。${acked?'':'成果作成へ受け取ったことを知らせられませんでした。'}`);
+    notify(`${created?'工事を開いていなかったので、成果作成の工事名・路線名で新しい工事を作りました。':''}成果作成のデータを入れました（新しい点 ${result.created}・名前の変更 ${result.renamed}・値 ${result.fields}${result.section?'・施工区間':''}${result.notNeeded?`・既知点を撮影不要で ${result.notNeeded}`:''}）。${acked?'':'成果作成へ受け取ったことを知らせられませんでした。'}`);
     for(const note of result.notes)notify(note,true);
   },'入れる');
 }
