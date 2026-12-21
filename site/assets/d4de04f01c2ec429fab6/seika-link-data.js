@@ -45,8 +45,8 @@ export function readOutbox(raw) {
     id: raw.id, sentAt: str(raw.sentAt, '送った日時', 40),
     from: { app: str(raw.from?.app, 'アプリ名', 100), ver: str(raw.from?.ver, '版', 30), site: str(raw.from?.site, '現場名', 300) },
     project: { name: str(project.name, '工事名', 100), route: str(project.route, '路線名'), section: Object.fromEntries(['start', 'end', 'excluded', 'notation', 'length'].map(name => [name, str(section[name], '施工区間', 30)])) },
-    benches: list(raw.benches, '仮ベンチ').map(item => ({ name: str(item.name, '仮ベンチの点名'), no: Number.isSafeInteger(item.no) && item.no >= 0 ? item.no : null, station: str(item.station, '測点'), position: str(item.position, '位置'), height: str(item.height, '高さ'), remarks: str(item.remarks, '備考') })),
-    controls: list(raw.controls, '基準点').map(item => ({ name: str(item.name, '基準点の点名'), x: str(item.x, 'X座標'), y: str(item.y, 'Y座標'), h: str(item.h, '高さ'), kind: str(item.kind, '点の種類'), need: item.need !== false, category: ['新設', '検測'].includes(item.category) ? item.category : (item.need === false ? '検測' : '新設') })),
+    benches: list(raw.benches, '仮ベンチ').map(item => ({ name: str(item.name, '仮ベンチの点名'), was: str(item.was, '前の点名'), no: Number.isSafeInteger(item.no) && item.no >= 0 ? item.no : null, station: str(item.station, '測点'), position: str(item.position, '位置'), height: str(item.height, '高さ'), remarks: str(item.remarks, '備考') })),
+    controls: list(raw.controls, '基準点').map(item => ({ name: str(item.name, '基準点の点名'), was: str(item.was, '前の点名'), x: str(item.x, 'X座標'), y: str(item.y, 'Y座標'), h: str(item.h, '高さ'), kind: str(item.kind, '点の種類'), need: item.need !== false, category: ['新設', '検測'].includes(item.category) ? item.category : (item.need === false ? '検測' : '新設') })),
   };
 }
 
@@ -62,7 +62,10 @@ function matchTargets(project, useCase, items, groupId, useNumber) {
   const all = (project?.targets || []).filter(target => target.useCase === useCase), used = new Set();
   const inGroup = all.filter(target => target.groupId === groupId);
   const pick = (list, test) => list.find(target => !used.has(target.id) && test(target));
-  return items.map(item => {
+  // 成果作成で番号を振り直した点（was＝前に送った名前）は、先に前の名前で合わせる（KBM2→KBM3 のとき、写真帳の KBM2 を KBM3 にする）
+  const out = items.map(item => { const was = key(item.was); if (!was || was === key(item.name)) return undefined; const found = pick(inGroup, t => key(t.name) === was) || pick(all, t => key(t.name) === was) || null; if (found) used.add(found.id); return found ?? undefined; });
+  return items.map((item, index) => {
+    if (out[index]) return out[index];
     const name = key(item.name), number = useNumber ? item.no ?? benchNumber(item.name) : null;
     const found = (name && (pick(inGroup, t => key(t.name) === name) || pick(all, t => key(t.name) === name)))
       || (number !== null && (pick(inGroup, t => benchNumber(t.name) === number) || pick(all, t => benchNumber(t.name) === number))) || null;
@@ -92,30 +95,39 @@ export function buildLinkPlan(project, outbox, { activeGroupId = null } = {}) {
   const benches = sent.benches.map((item, index) => {
     const target = benchTargets[index], newName = item.name || (item.no !== null ? `KBM${item.no}` : `KBM${index + 1}`);
     return { key: `b${index}`, sent: item, targetId: target?.id ?? null, photoName: target?.name ?? '', seikaName: newName, isNew: !target,
-      nameDiffers: Boolean(target && !sameValue(target.name, newName)), rows: rowsFor(`b${index}`, BENCH_FIELDS, fieldsOf(target), item) };
+      nameDiffers: Boolean(target && !sameValue(target.name, newName)), renumbered: Boolean(target && item.was && sameValue(target.name, item.was)), rows: rowsFor(`b${index}`, BENCH_FIELDS, fieldsOf(target), item) };
   });
   const controlTargets = matchTargets(project, '基準点', sent.controls.filter(item => item.name), groupId, false);
   let position = 0;
   const controls = sent.controls.map((item, index) => {
     if (!item.name) return null;
     const target = controlTargets[position++];
-    return { key: `c${index}`, sent: item, known: item.need === false, category: item.category, targetId: target?.id ?? null, photoName: target?.name ?? '', seikaName: item.name, isNew: !target, rows: rowsFor(`c${index}`, CONTROL_FIELDS, fieldsOf(target), item) };
+    return { key: `c${index}`, sent: item, known: item.need === false, category: item.category, targetId: target?.id ?? null, photoName: target?.name ?? '', seikaName: item.name, isNew: !target,
+      nameDiffers: Boolean(target && item.was && sameValue(target.name, item.was) && !sameValue(target.name, item.name)), renumbered: Boolean(target && item.was && sameValue(target.name, item.was)), rows: rowsFor(`c${index}`, CONTROL_FIELDS, fieldsOf(target), item) };
   }).filter(Boolean);
+  // 変える先の名前を、送られていない写真帳の点（現地で足した点など）がもう使っていたら、名前は変えない
+  const matched = new Set([...benches, ...controls].map(item => item.targetId).filter(Boolean));
+  for (const [items, useCase] of [[benches, '仮BM'], [controls, '基準点']]) for (const item of items) {
+    if (!item.nameDiffers) continue;
+    const other = (project?.targets || []).find(t => t.useCase === useCase && !matched.has(t.id) && key(t.name) === key(item.seikaName));
+    if (other) { item.nameDiffers = false; item.nameConflict = other.name; }
+  }
   const current = group?.reportSection ?? null, section = { ...sent.project.section };
   if (section.notation && !STATION_NOTATIONS.includes(section.notation)) section.notation = '';
   const sectionRows = rowsFor('s', SECTION_FIELDS, current ?? {}, section);
-  return { outboxId: sent.id, newProject: !project, groupId, name, route, benches, controls, section: { current, rows: sectionRows } };
+  const seikaNames = [...benches, ...controls].filter(item => item.renumbered && item.nameDiffers).map(item => `${item.key}:name`);
+  return { outboxId: sent.id, newProject: !project, groupId, name, route, benches, controls, seikaNames, section: { current, rows: sectionRows } };
 }
 
 /** 一覧の違い（選べる行）の id。まとめて選ぶボタンと、選ばれていないときの基本値に使う。 */
 export function choiceIds(plan) {
   return [...(plan.name.differs ? ['name'] : []), ...(plan.route.differs ? ['route'] : []),
     ...plan.benches.flatMap(item => [...(item.nameDiffers ? [`${item.key}:name`] : []), ...item.rows.filter(row => row.state === 'differs').map(row => row.id)]),
-    ...plan.controls.flatMap(item => item.rows.filter(row => row.state === 'differs').map(row => row.id)),
+    ...plan.controls.flatMap(item => [...(item.nameDiffers ? [`${item.key}:name`] : []), ...item.rows.filter(row => row.state === 'differs').map(row => row.id)]),
     ...plan.section.rows.filter(row => row.state === 'differs').map(row => row.id)];
 }
-/** 選ばれていないときの基本：名前は写真帳のまま、値は成果作成。 */
-export function defaultChoice(id) { return id === 'name' || id === 'route' || id.endsWith(':name') ? 'photo' : 'seika'; }
+/** 選ばれていないときの基本：名前は写真帳のまま、値は成果作成。成果作成で番号を振り直した点の名前は成果作成。 */
+export function defaultChoice(id, plan = null) { if (plan?.seikaNames?.includes(id)) return 'seika'; return id === 'name' || id === 'route' || id.endsWith(':name') ? 'photo' : 'seika'; }
 
 /**
  * 選んだとおりに工事へ入れる（project をその場で変える）。どの変更も工事のふつうの検証を通す。
@@ -123,7 +135,7 @@ export function defaultChoice(id) { return id === 'name' || id === 'route' || id
  */
 export function applyLinkPlan(project, plan, { pick = {}, include = {} } = {}) {
   validateProject(project);
-  const use = id => (pick[id] ?? defaultChoice(id)) === 'seika', result = { created: 0, renamed: 0, fields: 0, section: false, notes: [] };
+  const use = id => (pick[id] ?? defaultChoice(id, plan)) === 'seika', result = { created: 0, renamed: 0, fields: 0, section: false, notes: [] };
   if (plan.name.differs && use('name')) { renameProject(project, plan.name.seika); result.renamed++; }
   let groupId = plan.groupId;
   if (groupId !== null && !project.groups.some(group => group.id === groupId)) fail('入れる先の路線が見つかりません。もう一度「確かめる」からやり直してください。');
@@ -149,11 +161,15 @@ export function applyLinkPlan(project, plan, { pick = {}, include = {} } = {}) {
       return;
     }
     target = project.targets.find(entry => entry.id === item.targetId) || fail(`「${item.photoName}」が見つかりません。もう一度「確かめる」からやり直してください。`);
-    if (nameId && item.nameDiffers && use(nameId)) { updateTarget(project, target.id, { name: item.seikaName }); result.renamed++; target = project.targets.find(entry => entry.id === item.targetId); }
     setFields(target, item.rows);
   };
+  const usedControls = plan.controls.filter(item => include[item.key] ?? !item.known);
+  // 名前を変える点は、先にまとめて変える（KBM2→KBM3・KBM3→KBM4 のように入れ替わっても重ならないよう、いったん仮の名前に）
+  const renames = [...plan.benches, ...usedControls].filter(item => !item.isNew && item.nameDiffers && use(`${item.key}:name`));
+  renames.forEach((item, index) => { project.targets.find(entry => entry.id === item.targetId) || fail(`「${item.photoName}」が見つかりません。もう一度「確かめる」からやり直してください。`); updateTarget(project, item.targetId, { name: `${item.seikaName}（名前の入れ替え中${index + 1}）` }); });
+  renames.forEach(item => { updateTarget(project, item.targetId, { name: item.seikaName }); result.renamed++; });
   for (const item of plan.benches) place(item, '仮BM', BENCH_FIELDS, `${item.key}:name`);
-  for (const item of plan.controls) if (include[item.key] ?? !item.known) place(item, '基準点', CONTROL_FIELDS, null);
+  for (const item of usedControls) place(item, '基準点', CONTROL_FIELDS, null);
   const sectionRows = plan.section.rows.filter(row => row.state === 'new' || use(row.id));
   if (sectionRows.length) {
     const next = { start: '', end: '', excluded: '', notation: 'SP', ...(plan.section.current || {}) };
