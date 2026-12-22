@@ -226,7 +226,8 @@ export async function openStorage() {
                 const existing = new Set(keys.result);
                 for (const id of existing) if (!data.originals.has(id)) files.delete(id);
                 // Editing a board or assignment never rewrites unchanged original blobs.
-                for (const [id, blob] of data.originals) if (!existing.has(id)) files.put(blob, id);
+                // Only an explicit resize (options.rewrite) replaces a stored photo, in this same transaction.
+                for (const [id, blob] of data.originals) if (!existing.has(id) || options.rewrite?.has(id)) files.put(blob, id);
               } catch (error) { fail(error); }
             };
           }

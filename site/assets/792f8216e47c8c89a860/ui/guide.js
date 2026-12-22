@@ -140,16 +140,18 @@ function outputScreen() {
   return c;
 }
 function handoffScreen() {
-  const c = canvas(600, 304, 'ZIP受け渡しの画面');
+  const c = canvas(600, 408, 'ZIP受け渡しの画面');
   c.tabs('ZIP受け渡し');
-  c.rect(0, 36, 600, 66, 'g-panel'); c.text(12, 58, '作業ZIPの内容', { size: 13, weight: 700 });
-  c.text(12, 88, '記録対象 9', { size: 14 }); c.text(140, 88, '原本 16', { size: 14 }); c.text(260, 88, '2.84 MB', { size: 14 });
-  c.rect(0, 112, 600, 120, 'g-panel'); c.text(12, 134, '会社PCで続きを開く', { size: 13, weight: 700 });
-  c.text(12, 162, '1 スマホでZIPを保存'); c.text(12, 186, '2 社内の方法でPCへ渡す'); c.text(12, 210, '3 PCで同じアプリを開く');
-  c.box(330, 150, '受け取った作業ZIPを開く');
-  c.rect(0, 242, 600, 62, 'g-panel'); c.text(12, 278, '作業の終了', { size: 13, weight: 700 });
-  c.box(130, 260, '保存を確認して作業を終了'); c.box(308, 260, 'ギガファイル');
-  c.mark(1, 0, 36).mark(2, 0, 112).mark(3, 330, 150).mark(4, 130, 260).mark(5, 308, 260);
+  c.rect(0, 36, 600, 42, 'g-panel'); c.text(14, 62, 'スマホとつなぐ（直接送る）', { size: 13, weight: 700 }); c.box(330, 44, 'スマホとつなぐ', { primary: true });
+  c.rect(0, 88, 600, 42, 'g-panel'); c.text(14, 114, '写真の大きさ', { size: 13, weight: 700 }); c.box(330, 96, 'CALSの大きさにする');
+  c.rect(0, 140, 600, 66, 'g-panel'); c.text(14, 162, '作業ZIPの内容', { size: 13, weight: 700 });
+  c.text(14, 192, '記録対象 9', { size: 14 }); c.text(140, 192, '原本 16', { size: 14 }); c.text(260, 192, '2.84 MB', { size: 14 });
+  c.rect(0, 216, 600, 120, 'g-panel'); c.text(14, 238, '会社PCで続きを開く', { size: 13, weight: 700 });
+  c.text(12, 266, '1 スマホでZIPを保存'); c.text(12, 290, '2 社内の方法でPCへ渡す'); c.text(12, 314, '3 PCで同じアプリを開く');
+  c.box(330, 254, '受け取った作業ZIPを開く');
+  c.rect(0, 346, 600, 62, 'g-panel'); c.text(12, 382, '作業の終了', { size: 13, weight: 700 });
+  c.box(130, 364, '保存を確認して作業を終了'); c.box(308, 364, 'ギガファイル');
+  c.mark(1, 330, 44).mark(2, 330, 96).mark(3, 0, 140).mark(4, 0, 216).mark(5, 330, 254).mark(6, 130, 364).mark(7, 308, 364);
   return c;
 }
 function trialScreen() {
@@ -229,10 +231,12 @@ export const GUIDE_SECTIONS = Object.freeze([
   { id: 'handoff', tab: 'ZIP受け渡し', title: 'ZIP受け渡し：保存して会社PCで続きを開く', screen: handoffScreen,
     intro: '現場（スマホ）の作業を作業ZIPにまとめ、会社のPCで続きを行う手順です。',
     points: [
+      ['スマホとつなぐ', 'PC とスマホを同じ Wi-Fi につなぎ、工事を直接送ります。PC で押すと QR が出ます。スマホでも「スマホとつなぐ」→「QR を読む」を押して写すと、つながります。どちらの端末からも「この工事を送る」で送れます。受け取った側は「この工事を開く」で中身を確かめてから開きます（今の工事が黙って消えることはありません）。写真や工事のデータは、外のサーバーを通りません。'],
+      ['CALSの大きさにする', '写真を 2,000×1,500（約300万画素）などに小さくします。「これから入れる写真」と「入っている写真」を別々に選べます。小さくすると元の大きさには戻せません。提出する写真は、撮った後に小さくしてよいかを先に発注者へ確かめてください。'],
       ['作業ZIPの内容', '記録対象の数・原本の枚数・容量を表示します。'],
-      ['会社PCで続きを開く', 'スマホで作業ZIPを保存 → 社内の方法（社内Googleドライブなど）でPCへ渡す → PCで同じアプリを開く、の順に進めます。'],
+      ['会社PCで続きを開く', '「スマホとつなぐ」が使えない時の方法です。スマホで作業ZIPを保存 → 社内の方法（社内Googleドライブなど）でPCへ渡す → PCで同じアプリを開く、の順に進めます。'],
       ['受け取った作業ZIPを開く', 'ZIPを選ぶと、原本・黒板・所属・調書を復元し、「1. 撮影・確認」の画面を開きます。ZIPの展開は不要です。中身を見るだけなら「お試しとして開く」にチェックします。'],
-      ['保存を確認して作業を終了', '作業ZIPを保存したか確かめてから作業を終え、この端末の一時保存を消します。お試し中は保存なしで「お試しを削除して最初に戻る」の確認になります。'],
+      ['保存を確認して作業を終了', '作業ZIPを保存したか確かめてから作業を終え、この端末の一時保存を消します。「スマホとつなぐ」で送って相手が開いた後、何も直していなければ、ZIPを保存しなくても終了できます。お試し中は保存なしで「お試しを削除して最初に戻る」の確認になります。'],
       ['ギガファイル', 'ファイル転送サービス（ギガファイル便）を開きます。大きなZIPを渡すときに使えます。'],
     ] },
   { id: 'trial', tab: 'お試し', title: 'お試し：保存しないで試す・ZIPの中身を見るだけ', screen: trialScreen,
@@ -263,6 +267,8 @@ export const GUIDE_WHERE = Object.freeze([
   ['測定者・規格値・社内規格値・印', '調書入力「測定者・規格値・社内規格値・印を入力」'],
   ['帳票の項目名', '調書入力「帳票の項目名を設定」'],
   ['印刷物の文字だけ', '出力「✎ 編集」（工事データは変わりません）'],
+  ['写真の大きさ', '撮影・確認／ZIP受け渡し「CALSの大きさにする」'],
+  ['PCとスマホの受け渡し', 'ZIP受け渡し・工事・取込「スマホとつなぐ」'],
   ['作業ZIPを開く', '画面上部「↑ 作業ZIPを開く」（読み込み後は「1. 撮影・確認」）'],
   ['ZIPの中身を見るだけ', '作業ZIPを開く時に「お試しとして開く」→ 見終わったら「お試しを削除して最初に戻る」'],
   ['工事をお試しにする', '工事名の右「お試しに切り替える」'],
@@ -280,7 +286,7 @@ export function renderGuide() {
   const all = [{ id: 'flow', tab: '全体の流れ' }, ...GUIDE_SECTIONS];
   const radios = all.map((section, i) => `<input type="radio" name="guideTab" id="guide-tab-${section.id}" class="guide-radio" value="${section.id}"${i ? '' : ' checked'}>`).join('');
   const nav = `<div class="guide-tabs" role="tablist" aria-label="使い方の項目">${all.map(section => `<label for="guide-tab-${section.id}" class="guide-tab" data-guide-tab="${section.id}">${esc(section.tab)}</label>`).join('')}</div>`;
-  const flow = `<section class="guide-panel" data-guide-panel="flow"><h3>全体の流れ</h3><p class="guide-intro">上から順に進めます。各項目を押すと、その画面の詳しい説明に移ります。</p><ol class="guide-flow">${FLOW.map(([id, text]) => `<li><label for="guide-tab-${id}"><strong>${esc(GUIDE_SECTIONS.find(s => s.id === id).tab)}</strong><span>${esc(text)}</span></label></li>`).join('')}</ol><p class="guide-intro guide-trial-note"><label for="guide-tab-trial">保存しないで試したい時・作業ZIPの中身を見るだけの時は「お試し」</label>を使います。作業ZIPを保存（ダウンロード）せずに削除できます。</p><h3>どこで何を直せるか</h3><table class="guide-where"><thead><tr><th>直したいもの</th><th>場所</th></tr></thead><tbody>${GUIDE_WHERE.map(([what, where]) => `<tr><th scope="row">${esc(what)}</th><td>${esc(where)}</td></tr>`).join('')}</tbody></table><p class="guide-intro">原本写真は加工されません。黒板の修正や写真の変更をしても、元の写真と前の黒板は履歴に残ります。</p></section>`;
+  const flow = `<section class="guide-panel" data-guide-panel="flow"><h3>全体の流れ</h3><p class="guide-intro">上から順に進めます。各項目を押すと、その画面の詳しい説明に移ります。</p><ol class="guide-flow">${FLOW.map(([id, text]) => `<li><label for="guide-tab-${id}"><strong>${esc(GUIDE_SECTIONS.find(s => s.id === id).tab)}</strong><span>${esc(text)}</span></label></li>`).join('')}</ol><p class="guide-intro guide-trial-note"><label for="guide-tab-trial">保存しないで試したい時・作業ZIPの中身を見るだけの時は「お試し」</label>を使います。作業ZIPを保存（ダウンロード）せずに削除できます。</p><h3>どこで何を直せるか</h3><table class="guide-where"><thead><tr><th>直したいもの</th><th>場所</th></tr></thead><tbody>${GUIDE_WHERE.map(([what, where]) => `<tr><th scope="row">${esc(what)}</th><td>${esc(where)}</td></tr>`).join('')}</tbody></table><p class="guide-intro">原本写真は加工されません（「CALSの大きさにする」を使った時だけ小さくなります）。黒板の修正や写真の変更をしても、元の写真と前の黒板は履歴に残ります。</p></section>`;
   const panels = GUIDE_SECTIONS.map(section => `<section class="guide-panel" data-guide-panel="${section.id}"><h3>${esc(section.title)}</h3><p class="guide-intro">${esc(section.intro)}</p><div class="guide-figure">${section.screen().svg()}</div><ol class="guide-points">${section.points.map(([where, what], i) => `<li><span class="guide-mark" aria-hidden="true">${i + 1}</span><div><strong>${esc(where)}</strong><p>${esc(what)}</p></div></li>`).join('')}</ol>${section.more ? `<ul class="guide-more">${section.more.map(text => `<li>${esc(text)}</li>`).join('')}</ul>` : ''}</section>`).join('');
   return `<div class="guide">${radios}${nav}${flow}${panels}</div>`;
 }

@@ -52,7 +52,9 @@ function checkImageMetadata(photo) {
   if (!own(TYPES, photo.type)) fail('写真はJPEG・PNG・WebPを指定してください'); text(photo.originalName, '元写真のファイル名', { max: 1000, required: true });
   if (!Number.isSafeInteger(photo.size) || photo.size <= 0 || photo.size > LIMITS.imageBytes) fail('写真は1枚20MiB以下にしてください');
   if (![photo.width, photo.height].every(value => Number.isSafeInteger(value) && value > 0 && value <= LIMITS.side) || photo.width * photo.height > LIMITS.pixels) fail('写真は4000万画素以下・一辺16000px以下にしてください');
-  if (photo.originalPath !== `originals/${photo.id}.${TYPES[photo.type]}`) fail('原本の保存場所が正しくありません'); checkTimestamp(photo.importedAt, '写真の取り込み日時'); checkDate(photo.workDate, '写真の作業日'); validateDateMetadata(photo);
+  if (photo.originalPath !== `originals/${photo.id}.${TYPES[photo.type]}`) fail('原本の保存場所が正しくありません'); checkTimestamp(photo.importedAt, '写真の取り込み日時');
+  if (photo.resized !== undefined) { if (!object(photo.resized) || ![photo.resized.fromWidth, photo.resized.fromHeight, photo.resized.fromSize].every(value => Number.isSafeInteger(value) && value > 0)) fail('写真の縮小の記録が正しくありません'); checkTimestamp(photo.resized.at, '写真の縮小日時'); }
+  checkDate(photo.workDate, '写真の作業日'); validateDateMetadata(photo);
   if (typeof photo.applyBoard !== 'boolean') fail('黒板の合成設定が正しくありません'); if (photo.board !== null) validateBoard(photo.board); if (photo.applyBoard && photo.board === null) fail('黒板を合成する写真に黒板の内容がありません');
 }
 
@@ -149,7 +151,7 @@ export function upgradeProject(raw) {
   const result = { ...rest, schemaVersion: 2, appVersion: '0.2.0', groups, targets, photos }; validateProject(result); return result;
 }
 
-export function createProject(name) { const value = inputName(name, '工事名', 100), timestamp = now(); return { format: FORMAT, schemaVersion: 2, appVersion: '0.9.39', id: uid(), name: value, createdAt: timestamp, updatedAt: timestamp, groups: [], targets: [], photos: [] }; }
+export function createProject(name) { const value = inputName(name, '工事名', 100), timestamp = now(); return { format: FORMAT, schemaVersion: 2, appVersion: '0.9.40', id: uid(), name: value, createdAt: timestamp, updatedAt: timestamp, groups: [], targets: [], photos: [] }; }
 export function addGroup(project, { kind, name } = {}) {
   validateProject(project); if (!GROUP_KINDS.includes(kind)) fail('グループの種類を選択してください'); const value = inputName(name, 'グループ名'); if (project.groups.length >= LIMITS.groups) fail('グループは50以内にしてください'); if (project.groups.some(group => group.kind === kind && normalizedName(group.name.trim()) === normalizedName(value))) fail('同じ種類に同名のグループがあります');
   const group = { id: uid(), kind, name: value }; project.groups.push(group); project.updatedAt = now(); return group;

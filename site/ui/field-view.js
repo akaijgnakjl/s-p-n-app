@@ -1,4 +1,5 @@
 import {escapeHTML as esc,button,actions,selectField,checkbox,disclosure,panelHeading,badge,photoMeta,optionItems} from './components.js';
+import {transferButton} from './transfer-view.js';
 import { BOARD_TEMPLATES } from '../boards.js';
 import { BOARD_ASSET_URLS } from '../board-assets.js';
 import {tsMeasurements,tsLocationLabel} from '../report-data.js';
@@ -66,6 +67,6 @@ export function renderHistoryPanel({photos,recordId}){
 
 // 撮影完了の欄。撮り終えたらすぐ終われるよう、中央に「作業の終了」と「ギガファイル」を置く（下の「作業の終了」欄と同じ動き）。
 export function renderCaptureProgress({records,complete,missing,taken,unnecessary,total}){
-  const finish=actions(button('保存を確認して作業を終了',{variant:'danger',attrs:{'data-action':'finish-work'}})+button('ギガファイル',{attrs:{'data-action':'open-gigafile','aria-label':'ギガファイル便（gigafile.nu）を開く'}}),{className:'summary-actions'});
+  const finish=actions(button('保存を確認して作業を終了',{variant:'danger',attrs:{'data-action':'finish-work'}})+transferButton({variant:'default'})+button('ギガファイル',{attrs:{'data-action':'open-gigafile','aria-label':'ギガファイル便（gigafile.nu）を開く'}}),{className:'summary-actions'});
   return `<section class="summary-strip"><div><strong>撮影完了 ${complete} / ${records}記録</strong><p class="summary-breakdown"><span>残り ${missing}枠</span><span>／ 撮影済み ${taken}枠</span><span>／ 撮影不要 ${unnecessary}枠</span></p></div>${finish}<progress class="summary-meter" max="${total||1}" value="${total-missing}" aria-label="撮影の進捗"></progress></section>`;
 }

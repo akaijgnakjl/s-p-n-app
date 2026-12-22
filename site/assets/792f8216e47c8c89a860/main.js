@@ -2,7 +2,8 @@ import { visibleUseCases } from './definitions.js';
 import { USE_CASES, LIMITS, createProject, addGroup, addTargets, parseNameList, addRecord, getContext, getSlotState, addPhoto, setSlotStatus, setActivePhoto, summarize, validateProject, upgradeProject } from './model.js';
 import {formatBytes,formatByteLimit} from './limits.js';
 import {thumbnailIsVisible} from './ui/visibility.js';
-import { validateImage, createThumbnail, drawBoard, composePhoto } from './images.js';
+import { validateImage, createThumbnail, drawBoard, composePhoto, resizePhoto } from './images.js';
+import {CALS_SIZES,calsSize,calsPhotos,applyResize,readCalsSetting,saveCalsSetting} from './cals.js';
 import { BOARD_TEMPLATES, BOARD_FIELD_KEYS, createBoard, boardAspectRatio } from './boards.js';
 import { loadBoardImages } from './board-assets.js';
 import { materialChoices } from './materials.js';
@@ -26,7 +27,9 @@ import {createSession,sanitizeSession} from './session-state.js';
 import {createSessionSaver} from './session-save.js';
 import {detailHero,detailSection,renderDateDetails,photoTimeline,photoPagination} from './ui/photo-detail.js';
 import {renderTargetPicker,renderTargetTabs,renderPhotoSlot,renderBoardPanel,renderHistoryPanel,renderCaptureProgress,renderBoardChoices,renderTargetNavigation,renderTSReading} from './ui/field-view.js';
-import {renderProjectHeader,renderCapacity,renderWorkDate,renderInitialView,renderProjectSetupFields,renderHandoff,renderFinishWork} from './ui/project-view.js';
+import {createTransferView} from './ui/transfer-view.js';
+import {parsePairLink} from './transfer/link.js';
+import {renderProjectHeader,renderCapacity,renderPhotoSize,renderWorkDate,renderInitialView,renderProjectSetupFields,renderHandoff,renderFinishWork} from './ui/project-view.js';
 import {mountAppShell} from './ui/shell.js';
 import {createSeikaLink} from './seika-link.js';
 import {readOutbox,buildLinkPlan,applyLinkPlan,buildReport} from './seika-link-data.js';
@@ -252,7 +255,7 @@ async function persist(next, files, replace = false, nextBundleId = null, sessio
       const session=sessionSnapshot(next,{...sessionOptions,fresh:replace,zipDirty:true});
       showProgress('端末に一時保存中…');
       if (replace) await storage.replace(next, files, nextBundleId, session,{signal});
-      else await storage.save(next, files, session,{signal});
+      else await storage.save(next, files, session,{signal,rewrite:sessionOptions.rewrite});
       sessionSaver.reset();
     });
   }
@@ -948,8 +951,9 @@ async function openPrintOutput(){
 function finishWorkDialog(){
   if(isTrialMode()){endTrialDialog();return;}
   if(pendingPhoto)throw new Error('未保存の写真があります。再試行か取消をしてから終了してください。');
-  let requested=false;
-  openDialog('作業を終了',`<p class="dialog-note">${esc(project.name)}（対象${project.targets.length}件・原本${project.photos.length}枚）をこの端末から消去します。先に作業ZIPを保存し、保存先を確認してください。</p><div class="dialog-fields">${actions(button('作業ZIPを保存',{id:'finishBackup'}))}${checkbox('作業ZIPを保存したことを確認しました',{name:'confirmed',required:true})}</div>`,async()=>{
+  // 「スマホとつなぐ」で送り、相手が開いた後に何も直していなければ、ZIPの保存は求めない。
+  const handed=Boolean(handedKey)&&handedKey===seikaKey()&&!draftCounts();let requested=handed;
+  openDialog('作業を終了',`<p class="dialog-note">${esc(project.name)}（対象${project.targets.length}件・原本${project.photos.length}枚）をこの端末から消去します。${handed?'この工事は「スマホとつなぐ」で送り、相手の端末で開いたことを確認済みです。相手の画面で写真の枚数を確かめてから消去してください。':'先に作業ZIPを保存し、保存先を確認してください。'}</p><div class="dialog-fields">${actions(button('作業ZIPを保存',{id:'finishBackup'}))}${checkbox(handed?'相手の端末に工事があることを確認しました':'作業ZIPを保存したことを確認しました',{name:'confirmed',required:true})}</div>`,async()=>{
     if(!requested)throw new Error('先に「作業ZIPを保存」を押してください。');
     await clearWork('作業を終了しました。保存したZIPから再開できます。');
   },'消去して終了');
@@ -1084,15 +1088,19 @@ function editPhotoDialog(id) {
   $('editorForm').onchange = event => { if (['templateId','applyBoard'].includes(event.target.name)) $('photoBoardEditor').innerHTML = boardFields(readBoard($('editorForm')),$('editorForm').elements.applyBoard.checked,true,{omitPoint:isTrial(context.target.useCase)}); };
 }
 
-function showImportReview(data) {
+function showImportReview(data, onReplaced = null) {
   const same = bundleId === data.bundleId; const counts = summarize(data.project);
   const uses = [...new Set(data.project.targets.map(item => item.useCase))].join('・');
-  openDialog('読み込む作業の確認', `<div class="dialog-fields">${panelHeading(data.project.name,{eyebrow:'WORK PACKAGE',level:3})}<p>${data.project.targets.length}記録対象・${counts.records}記録・原本${data.project.photos.length}枚<br>用途：${esc(uses || '未登録')}<br>${data.project.groups.length ? `路線${data.project.groups.length}件` : '路線なし'}</p><p class="dialog-note">${same ? '前回と同じZIPです。' : ''}${project ? (isTrialMode()?'今のお試しの内容は消えます。':'今の作業から切り替えます。先に作業ZIPを保存してください。') : '検証が完了しました。'} 写真の自動追加や統合はしません。</p>${checkbox('お試しとして開く（作業ZIPを保存せずに削除できる）',{name:'asTrial',checked:isTrialMode(),description:'中身を確認するだけの時に使います。「お試しを削除して最初に戻る」でダウンロードせずに消せます。残す時は「本番の工事にする」を押します。'})}</div>`, async form => {
+  // 今の工事にZIPへ保存していない変更がある時は、消えることを確かめてもらう。同じ工事で今のほうが新しい時も知らせる。
+  const losing = Boolean(project) && !isTrialMode() && (dirty || draftCounts() > 0);
+  const newer = Boolean(project) && project.id === data.project.id && Date.parse(project.updatedAt) > Date.parse(data.project.updatedAt);
+  openDialog('読み込む作業の確認', `<div class="dialog-fields">${panelHeading(data.project.name,{eyebrow:'WORK PACKAGE',level:3})}<p>${data.project.targets.length}記録対象・${counts.records}記録・原本${data.project.photos.length}枚<br>用途：${esc(uses || '未登録')}<br>${data.project.groups.length ? `路線${data.project.groups.length}件` : '路線なし'}</p><p class="dialog-note">${same ? '前回と同じZIPです。' : ''}${project ? (isTrialMode()?'今のお試しの内容は消えます。':'今の作業から切り替えます。先に作業ZIPを保存してください。') : '検証が完了しました。'} 写真の自動追加や統合はしません。</p>${newer?`<p class="dialog-note import-newer"><strong>今開いている同じ工事のほうが新しいです。</strong><br>今：原本${project.photos.length}枚・${esc(timestampLabel(project.updatedAt))}<br>これから開く方：原本${data.project.photos.length}枚・${esc(timestampLabel(data.project.updatedAt))}</p>`:''}${losing?checkbox(`今の工事「${project.name}」（原本${project.photos.length}枚）の、作業ZIPに保存していない変更が消えることを確認しました`,{name:'replaceConfirmed',required:true}):''}${checkbox('お試しとして開く（作業ZIPを保存せずに削除できる）',{name:'asTrial',checked:isTrialMode(),description:'中身を確認するだけの時に使います。「お試しを削除して最初に戻る」でダウンロードせずに消せます。残す時は「本番の工事にする」を押します。'})}</div>`, async form => {
     // お試しとして開いた工事は、作業ZIPの保存を求めずに削除できる（本番の工事にすることもできる）。
     const asTrial=form.get('asTrial')==='on';
     if(asTrial)data.project.trial=true;else delete data.project.trial;
     await replaceWork(data.project, data.originals, data.bundleId||null); mode = 'field';
     if(asTrial)dirty=false;
+    onReplaced?.(asTrial);
     notify(asTrial?`作業ZIPをお試しとして開きました（原本${data.project.photos.length}枚）。確認が終わったら「お試しを削除して最初に戻る」で消せます。`:`作業ZIPを開きました（原本${data.project.photos.length}枚）。`);
   }, '開く');
 }
@@ -1104,15 +1112,77 @@ function download(blob, filename) {
   setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
 
-async function savePackage() {
-  if(isTrialMode()){convertTrialDialog('お試しのままでは作業ZIPに保存できません。残す場合は工事名を決めて本番の工事にしてください。');return;}
+// 編集中の内容を確定してから作業ZIPを作る（保存と「スマホとつなぐ」で共通）。
+async function makePackage() {
   requireSavedNames();
   requireResolvedPaste();
-  if (!project) return;
   await flushBoardDrafts(true);
   await flushReportDrafts(true);
   showProgress('作業ZIPを準備中…');
-  const result = await cancellable(signal=>exportWorkPackage(project, originals, { onProgress: showProgress,signal }));
+  return cancellable(signal=>exportWorkPackage(project, originals, { onProgress: showProgress,signal }));
+}
+
+// ── スマホとつなぐ：工事を端末から端末へ直接送る。受け取った側は必ず「読み込む作業の確認」を通す ──
+// 送った工事を相手が開き、その後この端末で直していない時だけ、ZIPを保存しなくても作業を終了できる。
+const sentKeys=new Map();let handedKey='';
+const transferView=createTransferView({
+  getProject:()=>project?{name:project.name,photos:project.photos.length,size:bytesLabel(project.photos.reduce((sum,photo)=>sum+photo.size,0)),trial:isTrialMode()}:null,
+  build:async()=>{
+    if(busy)throw new Error('ほかの処理が終わってから送ってください。');
+    if(pendingPhoto)throw new Error('未保存の写真があります。再試行か取消をしてから送ってください。');
+    let made=null;await run(async()=>{if(project)made=await makePackage();});if(!made)return null;
+    const key=seikaKey();return {...made,onSent:id=>sentKeys.set(id,key)};
+  },
+  openReceived:(file,id)=>run(async()=>{showProgress('受け取った工事を確認中…');const data=await cancellable(signal=>importWorkPackage(file,{onProgress:showProgress,validateImage,signal}));transferView.hide();showImportReview(data,asTrial=>{if(!asTrial)dirty=true;if(asTrial||!storage)transferView.keep(id);else transferView.opened(id);});}),
+  saveFile:download,notify,isBusy:()=>busy,onOpened:id=>{handedKey=sentKeys.get(id)||'';},
+});
+$('transferStatus').onclick=()=>transferView.show();
+$('openTransfer').onclick=()=>{$('workMenu').open=false;transferView.show();};
+// ふつうの「カメラ」で QR を読むと、鍵の入ったアドレスで開く。つなぐのに使ったら、すぐアドレスから消す。
+function joinFromAddress(){
+  if(!parsePairLink(location.hash))return;
+  const link=location.hash;history.replaceState(null,'',location.pathname+location.search);transferView.joinFromLink(link);
+}
+window.addEventListener('hashchange',joinFromAddress);
+
+// ── 写真の大きさ（CALS） ──
+function photoSizeInfo(){
+  const setting=readCalsSetting();return {setting:setting?.label||'',count:project?calsPhotos(project,setting||CALS_SIZES[0]).length:0};
+}
+function photoSizeDialog(){
+  if(pendingPhoto)throw new Error('未保存の写真があります。再試行か取消をしてから変更してください。');
+  const setting=readCalsSetting(),first=setting||CALS_SIZES[0],trial=isTrialMode(),describe=size=>{const photos=calsPhotos(project,size);return photos.length?`${project.photos.length}枚のうち、大きい写真 ${photos.length}枚（${bytesLabel(photos.reduce((sum,photo)=>sum+photo.size,0))}）を小さくします。`:'小さくする写真はありません（どれもこの大きさに収まっています）。';};
+  openDialog('写真の大きさ（CALS）',`<div class="dialog-fields">${selectField('大きさ',optionItems(CALS_SIZES.map(size=>[size.id,size.label]),first.id),{name:'size'})}<p class="hint keep">縦横の比率は変えず、この大きさに収めます。小さい写真を大きくすることはありません。スマホスクリーンショットは変えません。</p>${checkbox('これから入れる写真も、入れる時に小さくする',{name:'auto',checked:Boolean(setting),description:'この端末だけの設定です。「撮影する」で撮った写真は、元の大きさでは残りません。'})}${checkbox('この工事に入っている写真を小さくする',{name:'bulk',checked:false})}<p id="photoSizeCount" class="hint keep">${esc(describe(first))}</p><div class="dialog-note"><p><strong>提出する写真は、先に発注者へ確かめてください。</strong></p><p>国の基準（デジタル写真管理情報基準 令和5年3月）は、画素数を100～300万画素程度（1,200×900～2,000×1,500程度）とし、「写真編集は認めない」としています。撮った後に小さくしてよいかは書かれていません。</p><p>確かめる手間がないのは、スマホの「カメラ」の設定で、初めから小さい大きさで撮る方法です。</p></div>${checkbox('小さくした写真は元の大きさに戻せないことを確認しました',{name:'confirmed'})}${trial||!project.photos.length?'':actions(button('先に作業ZIPを保存（元の大きさを残す）',{id:'photoSizeBackup'}))}</div>`,async data=>{
+    const size=calsSize(String(data.get('size'))),auto=data.get('auto')==='on',bulk=data.get('bulk')==='on';
+    if(!size)throw new Error('大きさを選んでください。');
+    if((bulk||auto)&&data.get('confirmed')!=='on')throw new Error('「元の大きさに戻せないことを確認しました」にチェックしてください。');
+    const saved=saveCalsSetting(auto?size.id:null),done=bulk?await resizeStoredPhotos(size):null;
+    notify(`${done?(done.count?`写真${done.count}枚を小さくしました（${bytesLabel(done.before)} → ${bytesLabel(done.after)}）。`:'小さくする写真はありませんでした。'):''}${auto?`これから入れる写真を ${size.label} にします。`:'これから入れる写真は元の大きさのまま入れます。'}${saved?'':'設定をこの端末に覚えられませんでした。'}`,!saved);
+  },'決定');
+  const showCount=()=>{$('photoSizeCount').textContent=describe(calsSize($('editorForm').elements.size.value));};
+  $('editorForm').onchange=event=>{if(event.target.name==='size')showCount();};
+  if($('photoSizeBackup'))$('photoSizeBackup').onclick=()=>run(savePackage);
+}
+// 入っている写真を小さくする。全部できてから1回で端末に保存し、途中でやめた時・失敗した時は何も変えない。
+async function resizeStoredPhotos(size){
+  const targets=calsPhotos(project,size),next=clone(project),files=new Map(originals),rewrite=new Set();let before=0,after=0;
+  await cancellable(async signal=>{
+    for(const [index,{id}] of targets.entries()){
+      showProgress(`写真を小さくしています：${index+1} / ${targets.length}`);
+      const resized=await resizePhoto(originals.get(id),size,{signal});if(!resized)continue;
+      const photo=next.photos.find(item=>item.id===id);before+=photo.size;after+=resized.blob.size;applyResize(photo,resized);files.set(id,resized.blob);rewrite.add(id);
+    }
+  });
+  if(!rewrite.size)return {count:0,before,after};
+  next.updatedAt=new Date().toISOString();await persist(next,files,false,null,{rewrite});
+  project=next;originals=files;dirty=true;invalidateOutput();revokeThumbnails();closePhotoDrawer();
+  return {count:rewrite.size,before,after};
+}
+
+async function savePackage() {
+  if(isTrialMode()){convertTrialDialog('お試しのままでは作業ZIPに保存できません。残す場合は工事名を決めて本番の工事にしてください。');return;}
+  if (!project) return;
+  const result = await makePackage();
   download(result.blob, result.filename);
   bundleId = result.bundleId; dirty = false; lastExportAt = new Date();
   let persistenceIssue = '';
@@ -1179,7 +1249,8 @@ async function retryPendingPhoto(){
   let portrait=false;
   await run(()=>cancellable(async signal => {
     if (!project || capture.projectId !== project.id) throw new Error('撮影開始後に工事が切り替わりました。記録対象から選び直してください。');
-    if (project.photos.length >= LIMITS.photos || project.photos.reduce((n, p) => n + p.size, 0) + file.size > LIMITS.totalBytes) throw new Error(`上限（履歴込み${LIMITS.photos}枚・原本合計${formatByteLimit()}）を超えるため、追加していません。`);
+    const calsAtImport=capture.slot==='スマホスクリーンショット'?null:readCalsSetting();
+    if (project.photos.length >= LIMITS.photos || project.photos.reduce((n, p) => n + p.size, 0) + (calsAtImport?0:file.size) > LIMITS.totalBytes) throw new Error(`上限（履歴込み${LIMITS.photos}枚・原本合計${formatByteLimit()}）を超えるため、追加していません。`);
     showProgress('写真を確認して保存中…');
     const dimensions = await validateImage(file,{signal});
     if(capture.slot!=='スマホスクリーンショット'&&Number(dimensions.height)>Number(dimensions.width)&&!pendingPhoto.portraitOk){portrait=true;return;}
@@ -1194,7 +1265,9 @@ async function retryPendingPhoto(){
       record.boardDefaults = clone(capture.defaultBoard); record.applyBoardDefault = capture.applyBoard;record.boardNoteMode=capture.noteMode;
     }
     const photo = addPhoto(next, capture.recordId, capture.slot, { originalName: file.name, type: file.type, size: file.size, ...dimensions, board: capture.board, applyBoard: capture.applyBoard, workDate:capture.workDate,workDateStatus:capture.workDateStatus,captureSource:capture.source,boardNoteMode:capture.noteMode });
-    const files = new Map(originals); files.set(photo.id, file);
+    const resized=calsAtImport?await resizePhoto(file,calsAtImport,{signal}):null;
+    if(resized)applyResize(photo,resized);
+    const files = new Map(originals); files.set(photo.id, resized?.blob||file);
     const usedDraft=JSON.stringify(boardDrafts.get(capture.recordId))===JSON.stringify({board:capture.defaultBoard,applyBoard:capture.applyBoard,noteMode:capture.noteMode});
     const clearReportKeys=tsEffect.keys.map(key=>`${capture.recordId}:${key}`);
     await persist(next, files, false, null, {clearBoardIds:usedDraft||tsEffect.boardChanged?[capture.recordId]:[],clearReportKeys});
@@ -1205,7 +1278,7 @@ async function retryPendingPhoto(){
     pendingPhoto=null;
     // 読み取った測点が貼り付け先の管理名と違う場合は知らせる（貼り付け先の間違いに気づけるように）。
     const readStation=tsRead?.values?.station,stationMismatch=readStation&&!matchTSTarget([target],tsRead).certain?`読み取った測点（${readStation.station}${readStation.side?` ${readStation.side}`:''}）が管理名（${target.name}）と違います。貼り付け先が正しいか確認してください。`:'';
-    notify(`${target.name} ／ ${record.category} ／ ${capture.slot} を${storage ? '保存' : '取り込み'}しました。${tsRead?(tsRead.complete?'計測箇所・X・Yを調書と黒板に反映しました。出力前に確認してください。':`読み取れない項目：${tsRead.missing.join('・')}。調書で確認・入力してください。${tsRead.message||''}`):''}${stationMismatch}`,Boolean(tsRead&&!tsRead.complete)||Boolean(stationMismatch));
+    notify(`${target.name} ／ ${record.category} ／ ${capture.slot} を${storage ? '保存' : '取り込み'}しました。${resized?`大きさは ${resized.width}×${resized.height}（${bytesLabel(file.size)} → ${bytesLabel(resized.blob.size)}）にしました。`:''}${tsRead?(tsRead.complete?'計測箇所・X・Yを調書と黒板に反映しました。出力前に確認してください。':`読み取れない項目：${tsRead.missing.join('・')}。調書で確認・入力してください。${tsRead.message||''}`):''}${stationMismatch}`,Boolean(tsRead&&!tsRead.complete)||Boolean(stationMismatch));
   }));
   if(portrait&&pendingPhoto)portraitWarningDialog();
 }
@@ -1227,7 +1300,7 @@ function captureView({group,target,record,visible}){
   if(record){
     const def=USE_CASES[target.useCase],remaining=def.categories.filter(c=>!target.records.some(r=>r.category===c));
     const tabs=record=>tabBar(target.records.map(r=>tabButton(`${def.categoryLabel}：${r.category}`,{selected:r.id===record.id,attrs:{'data-record':r.id}})).join('')+(remaining.length?button(`＋ ${def.categoryLabel}の記録を追加`,{className:'add-record',attrs:{'data-action':'add-record'}}):''),{label:def.categoryLabel,className:'record-tabs'});
-    selected=`<section class="panel"><span class="eyebrow">${esc(def.targetLabel)} / ${esc(target.useCase)}</span><div class="active-target-title"><div class="inline-name-label"><strong>${esc(target.name)}</strong>${done.has(target.id)?'<span class="target-done-badge">✓ 撮影完了</span>':''}</div>${button(`管理名の操作 ${targetToolsOpen?'▲':'▼'}`,{className:'target-tools-toggle',attrs:{'data-action':'toggle-target-tools','aria-expanded':String(targetToolsOpen),'aria-controls':'targetTools',title:'管理名・所属の訂正、まとめて変更、スクリーンショットの取り込みを表示します'}})}<div id="targetTools" class="target-tools${targetToolsOpen?' is-open':''}">${button('<span class="tool-icon" aria-hidden="true">✎</span>管理名・所属を訂正',{className:'tool-button',html:true,attrs:{'data-edit-target':target.id}})}${button(`<span class="tool-icon" aria-hidden="true">☰</span>管理名をまとめて変更（${visible.length}件）`,{className:'tool-button',html:true,attrs:{'data-action':'rename-visible-targets',title:'表示中の記録対象の管理名を、Excel等からの貼り付けでまとめて変更します'}})}${target.useCase==='TS出来形(バリアフリー)'?button('<span class="tool-icon" aria-hidden="true">⇪</span>スクリーンショットをまとめて取り込む',{className:'tool-button',html:true,attrs:{'data-action':'batch-ts-screenshots',title:'複数のスクリーンショットの計測箇所を読み取り、同じ管理名の記録対象へ振り分けます'}}):''}</div></div>${renderTargetNavigation(visible,target.id,{placement:'top',done})}<p class="hint keep">${esc(locationLabel(group))} ／ ${esc(def.categoryLabel)}：${esc(record.category)}</p><p class="hint">区分を確認してから写真の種類を選んでください。</p>${tabs(record)}<div class="slot-list">${record.slots.map(slot=>slotHTML(record,slot)).join('')}</div>${target.useCase==='TS出来形(バリアフリー)'?renderTSReading(record):''}${workDatePanel()}${renderTargetNavigation(visible,target.id,{placement:'bottom',done})}</section>`;
+    selected=`<section class="panel"><span class="eyebrow">${esc(def.targetLabel)} / ${esc(target.useCase)}</span><div class="active-target-title"><div class="inline-name-label"><strong>${esc(target.name)}</strong>${done.has(target.id)?'<span class="target-done-badge">✓ 撮影完了</span>':''}</div>${button(`管理名の操作 ${targetToolsOpen?'▲':'▼'}`,{className:'target-tools-toggle',attrs:{'data-action':'toggle-target-tools','aria-expanded':String(targetToolsOpen),'aria-controls':'targetTools',title:'管理名・所属の訂正、まとめて変更、スクリーンショットの取り込みを表示します'}})}<div id="targetTools" class="target-tools${targetToolsOpen?' is-open':''}">${button('<span class="tool-icon" aria-hidden="true">✎</span>管理名・所属を訂正',{className:'tool-button',html:true,attrs:{'data-edit-target':target.id}})}${button(`<span class="tool-icon" aria-hidden="true">☰</span>管理名をまとめて変更（${visible.length}件）`,{className:'tool-button',html:true,attrs:{'data-action':'rename-visible-targets',title:'表示中の記録対象の管理名を、Excel等からの貼り付けでまとめて変更します'}})}${target.useCase==='TS出来形(バリアフリー)'?button('<span class="tool-icon" aria-hidden="true">⇪</span>スクリーンショットをまとめて取り込む',{className:'tool-button',html:true,attrs:{'data-action':'batch-ts-screenshots',title:'複数のスクリーンショットの計測箇所を読み取り、同じ管理名の記録対象へ振り分けます'}}):''}</div></div>${renderTargetNavigation(visible,target.id,{placement:'top',done})}<p class="hint keep">${esc(locationLabel(group))} ／ ${esc(def.categoryLabel)}：${esc(record.category)}</p><p class="hint">区分を確認してから写真の種類を選んでください。</p>${tabs(record)}<div class="slot-list">${record.slots.map(slot=>slotHTML(record,slot)).join('')}</div>${target.useCase==='TS出来形(バリアフリー)'?renderTSReading(record):''}${workDatePanel()}${renderPhotoSize(photoSizeInfo())}${renderTargetNavigation(visible,target.id,{placement:'bottom',done})}</section>`;
     if(target.useCase==='MMS')board='<section class="panel"><p class="hint">MMSは作業前後の写真を原本のまま記録します。黒板・座標・施工区間・調書は不要です。</p></section>';
     else{const draft=boardDraft(record);board=renderBoardPanel({recordId:record.id,slotName:activeCaptureSlot,fieldsHTML:boardFields(draft.board,draft.applyBoard,false,{omitPoint:isTrial(target.useCase),fixedTS:target.useCase==='TS出来形(バリアフリー)',fixedDate:currentWorkDate()}),choicesHTML:renderBoardChoices(draft.board.templateId,{formId:'boardForm'}),trial:isTrial(target.useCase),noteAuto:draft.noteMode==='auto',applyBoard:draft.applyBoard,editing:boardDrafts.has(record.id),applyAll:applyBoardAll,scopeLabel:activeGroupId==='__all__'?'全路線':project.groups.find(g=>g.id===activeGroupId)?.name||'工事直下'});}
   }else selected=emptyState('記録対象を追加','用途と管理名を指定して登録します。施工区間は任意です。',{actions:button('記録対象を追加',{variant:'primary',attrs:{'data-action':'add-targets'}})});
@@ -1244,7 +1317,7 @@ function historyPanel(recordId=null){
 }
 function handoffView(){
   const counts=summarize(project),bytes=project.photos.reduce((n,p)=>n+p.size,0);
-  return renderHandoff({targetCount:project.targets.length,photoCount:project.photos.length,sizeValue:formatBytes(bytes).split(' ')[0],sizeUnit:formatBytes(bytes).split(' ')[1],lastExportLabel:lastExportAt?`${lastExportAt.toLocaleTimeString('ja-JP',{hour:'2-digit',minute:'2-digit'})}にダウンロード。保存先を確認してください。`:'',missing:counts.missing,unnecessary:counts.unnecessary,maxPhotos:LIMITS.photos,limitLabel:formatBytes(LIMITS.totalBytes)});
+  return renderHandoff({photoSizeHTML:renderPhotoSize(photoSizeInfo()),targetCount:project.targets.length,photoCount:project.photos.length,sizeValue:formatBytes(bytes).split(' ')[0],sizeUnit:formatBytes(bytes).split(' ')[1],lastExportLabel:lastExportAt?`${lastExportAt.toLocaleTimeString('ja-JP',{hour:'2-digit',minute:'2-digit'})}にダウンロード。保存先を確認してください。`:'',missing:counts.missing,unnecessary:counts.unnecessary,maxPhotos:LIMITS.photos,limitLabel:formatBytes(LIMITS.totalBytes)});
 }
 
 function drawPreview() {
@@ -1303,6 +1376,7 @@ function render() {
     if(mode==='report'){const uses=[...new Set(scopedRecords(project,activeGroupId).map(c=>c.target.useCase))];if(!uses.includes(reportUseCase)&&uses.length)reportUseCase=uses[0];}
     const view=mode==='field'?captureView(selected):mode==='organize'?organizeView():mode==='report'?renderReportView(project,{groupId:activeGroupId,useCase:reportUseCase,drafts:reportDrafts}):mode==='output'?renderOutputView(project,{...outputState,blockers:outputBlockers()}):handoffView();
     $('app').innerHTML = projectHeader()+view+capacityPanel();
+    transferView.refresh();
     if(typeof ResizeObserver==='function'){navigationObserver?.disconnect();const nav=document.querySelector('.workspace-sticky-nav');if(nav){navigationObserver=new ResizeObserver(()=>document.documentElement.style.setProperty('--workspace-nav-height',`${nav.getBoundingClientRect().height}px`));navigationObserver.observe(nav);}}
 
     drawPreview();
@@ -1372,7 +1446,7 @@ function renderPhotoDrawer() {
   const assignment=detailSection('所属・写真の種類',`<p class="hint keep">${esc(context?contextText({...context,slot:{name:photo.slot}}):'分類待ち')}</p>${context?button('撮影画面へ',{attrs:{'data-go-record':photo.recordId}}):''}`,{actionHTML:button('訂正',{attrs:{'data-move-photo':photo.id}})});
   const boardSection=(photo.board||context&&context.target.useCase!=='MMS')&&!(context?.target.useCase==='TS出来形(バリアフリー)'&&photo.slot==='スマホスクリーンショット')?disclosure(`この写真の黒板・合成 ${photo.applyBoard?'あり':'なし'}`,(photo.board?button('<canvas id="detailBoard" width="600" class="board-canvas" aria-label="保存された黒板"></canvas>',{html:true,className:'preview-trigger',attrs:{'data-preview-canvas':'detailBoard','aria-label':'保存された黒板を拡大'}}):'<p class="hint keep">黒板データがありません。この写真だけに追加できます。</p>')+`<p class="details-text">${esc(boardDescription(photo.board)).replaceAll('\n','<br>')}</p>`+(context?.target.useCase!=='MMS'?actions(button('黒板を修正',{attrs:{'data-edit-photo':photo.id}})+button('合成画像を拡大',{attrs:{'data-preview-composed':photo.id}})+button('合成画像を保存',{attrs:{'data-composed':photo.id}})):''),{className:'detail-section',saveKey:'drawer-board'}):'';
   const history=disclosure(`同じ撮影枠の履歴 ${related.length}枚`,photoTimeline(related.map(p=>({id:p.id,name:p.originalName,active:Boolean(context&&getSlotState(project,p.recordId,p.slot).photo?.id===p.id),current:p.id===photo.id,importedLabel:timestampLabel(p.importedAt),dateLabel:workDateLabel(p)})))+(context&&!active?button('この写真を採用',{attrs:{'data-adopt':photo.id}}):''),{className:'detail-section',saveKey:'drawer-history'});
-  const original=disclosure('原本・保存・削除',metaList([['原本名',photo.originalName],['容量・寸法',`${bytesLabel(photo.size)}・${photo.width} × ${photo.height}px`],['写真ID',photo.id]])+actions((context?button('写真を選び直す（旧写真は履歴へ）',{attrs:{'data-replace-photo':photo.id}}):'')+button('元写真を保存',{attrs:{'data-original':photo.id}})+button('写真を削除',{variant:'danger',attrs:{'data-delete-photo':photo.id}}))+'<p class="hint">削除前に影響を確認します。撮り直しとは別の操作です。</p>',{className:'detail-section',saveKey:'drawer-original'});
+  const original=disclosure('原本・保存・削除',metaList([['原本名',photo.originalName],['容量・寸法',`${bytesLabel(photo.size)}・${photo.width} × ${photo.height}px`],...(photo.resized?[['縮小前',`${bytesLabel(photo.resized.fromSize)}・${photo.resized.fromWidth} × ${photo.resized.fromHeight}px（${timestampLabel(photo.resized.at)}に縮小）`]]:[]),['写真ID',photo.id]])+actions((context?button('写真を選び直す（旧写真は履歴へ）',{attrs:{'data-replace-photo':photo.id}}):'')+button('元写真を保存',{attrs:{'data-original':photo.id}})+button('写真を削除',{variant:'danger',attrs:{'data-delete-photo':photo.id}}))+'<p class="hint">削除前に影響を確認します。撮り直しとは別の操作です。</p>',{className:'detail-section',saveKey:'drawer-original'});
   const browse=mode==='organize'?filterPhotos(project,organizeState):project.photos.filter(p=>p.recordId===photo.recordId),at=browse.findIndex(p=>p.id===photo.id);
   body.innerHTML=(at>=0?photoPagination({previousId:browse[at-1]?.id,nextId:browse[at+1]?.id,index:at,total:browse.length}):'')+detailHero({photoId:photo.id,title,subtitle,status:active?'採用中':context?'履歴':'分類待ち',tone:active?'success':'muted'})+dateSection+assignment+boardSection+(photo.boardRevisions?.length?disclosure(`黒板の訂正履歴 ${photo.boardRevisions.length}件`,photo.boardRevisions.map(revision=>`<p>${esc(timestampLabel(revision.changedAt))}</p><pre>${esc(boardDescription(revision.board))}</pre>`).join(''),{className:'detail-section',saveKey:'drawer-board-revisions'}):'')+history+original;
   if(drawerImagePhotoId!==photo.id){if(drawerImageURL)URL.revokeObjectURL(drawerImageURL);drawerImageURL=URL.createObjectURL(originals.get(photo.id));drawerImagePhotoId=photo.id;}
@@ -1590,6 +1664,8 @@ function handleWorkspaceClick(event) {
     if(button.dataset.deletePhoto){photoDeleteDialog(button.dataset.deletePhoto);return;}
     if(button.dataset.gotoKind){gotoOutputIssue(button.dataset.gotoRecord,button.dataset.gotoKind,button.dataset.gotoSlot);return;}
     if(button.dataset.action==='finish-work'){finishWorkDialog();return;}
+    if(button.dataset.action==='open-transfer'){transferView.show();return;}
+    if(button.dataset.action==='photo-size'){photoSizeDialog();return;}
     if(button.dataset.action==='open-gigafile'){window.open('https://gigafile.nu/','_blank','noopener');return;}
     if(button.dataset.action==='save-reports'){run(()=>flushReportDrafts(true));return;}
     if(button.dataset.action==='resume-paste'&&pendingPaste){pasteTextDialog({...pendingPaste.settings,text:pendingPaste.text},pendingPaste.text);return;}
@@ -1710,7 +1786,7 @@ document.addEventListener('click',event=>{
   select.value=choice.dataset.boardChoice;
   select.dispatchEvent(new Event('change',{bubbles:true}));
 });
-window.addEventListener('beforeunload', event => { if (!intentionalReload&&(busy||sessionSaver.unsettled||modalEdited||pendingCapture||pendingPhoto||(!project&&(initialProjectName||initialRouteName))||(!storage&&project))) { event.preventDefault(); event.returnValue = ''; } });
+window.addEventListener('beforeunload', event => { if (!intentionalReload&&(busy||sessionSaver.unsettled||modalEdited||pendingCapture||pendingPhoto||transferView.busy||(!project&&(initialProjectName||initialRouteName))||(!storage&&project))) { event.preventDefault(); event.returnValue = ''; } });
 window.addEventListener('error', event => { if (event.message) notify(`エラー：${event.message}`, true); });
 window.addEventListener('unhandledrejection', event => { notify(event.reason?.message || '処理に失敗しました。', true); });
 
@@ -1746,6 +1822,7 @@ async function start() {
   busy = false;
   render();
   seikaLink.start();
+  joinFromAddress();
   if(resume){
     const {view}=resume;
     if(view.drawerPhotoId)openPhotoDrawer(view.drawerPhotoId);

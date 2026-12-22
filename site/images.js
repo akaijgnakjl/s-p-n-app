@@ -1,6 +1,8 @@
 import { LIMITS } from './definitions.js';
 import { BOARD_TEMPLATES, boardAspectRatio, drawBoard } from './boards.js';
 import { loadBoardImage } from './board-assets.js';
+import { calsTarget } from './cals.js';
+import { copyExif } from './exif.js';
 
 export { drawBoard } from './boards.js';
 
@@ -211,6 +213,30 @@ export async function createThumbnail(blob, { signal } = {}) {
     decoded.close();
     if (canvas) { canvas.width = 1; canvas.height = 1; }
   }
+  }, signal);
+}
+
+/** CALS の大きさに収めた JPEG を作る。すでに収まっている写真は null。撮影情報（EXIF）は引き継ぐ。 */
+export async function resizePhoto(blob, size, { signal } = {}) {
+  return imageTask(async () => {
+    const decoded = await decodeImage(blob, signal);
+    let canvas;
+    try {
+      const target = calsTarget(decoded.width, decoded.height, size);
+      if (!target) return null;
+      const drawing = createCanvas(target.width, target.height);
+      canvas = drawing.canvas;
+      drawing.ctx.fillStyle = '#fff';
+      drawing.ctx.fillRect(0, 0, canvas.width, canvas.height);
+      drawing.ctx.imageSmoothingEnabled = true;
+      drawing.ctx.imageSmoothingQuality = 'high';
+      drawing.ctx.drawImage(decoded.source, 0, 0, canvas.width, canvas.height);
+      const jpeg = await jpegBlob(canvas, 0.9, signal);
+      return { blob: await copyExif(blob, jpeg, target), ...target };
+    } finally {
+      decoded.close();
+      if (canvas) { canvas.width = 1; canvas.height = 1; }
+    }
   }, signal);
 }
 
