@@ -1,0 +1,321 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="robots" content="noindex">
+  <meta name="referrer" content="no-referrer">
+  <title>スマホとつなぐ（試し用）｜測量フォトノート</title>
+  <link rel="icon" href="./icon.svg" type="image/svg+xml">
+  <style>
+    :root{--canvas:#f5f5fb;--paper:#fff;--text:#202630;--muted:#606a78;--border:#e2e2f0;--brand:#4f4fc4;--brand-soft:#ececfb;--ok:#2d6a5f;--ok-soft:#edf5f2;--warn:#875f24;--warn-soft:#fbf5e9;--bad:#a84549;--bad-soft:#fbeef0}
+    *{box-sizing:border-box}[hidden]{display:none!important}
+    body{margin:0;background:var(--canvas);color:var(--text);font:16px/1.65 system-ui,"Yu Gothic UI","Hiragino Sans",sans-serif}
+    main{max-width:760px;margin:0 auto;padding:16px 16px 48px}
+    h1{font-size:22px;margin:8px 0 4px}h2{font-size:18px;margin:0 0 8px}p{margin:6px 0}
+    .card{background:var(--paper);border:1px solid var(--border);border-radius:18px;padding:16px;margin:14px 0}
+    .note{background:var(--warn-soft);color:var(--warn);border-radius:12px;padding:10px 14px;font-size:14px}
+    .state{border-radius:12px;padding:12px 14px;font-weight:700;background:var(--brand-soft);color:var(--brand)}
+    .state.ok{background:var(--ok-soft);color:var(--ok)}.state.bad{background:var(--bad-soft);color:var(--bad)}
+    #qr{display:block;width:min(320px,78vw);height:auto;margin:12px auto;image-rendering:pixelated;border:1px solid var(--border)}
+    button,.pick{font:inherit;font-weight:700;border:1px solid var(--brand);background:var(--brand);color:#fff;border-radius:999px;padding:12px 22px;min-height:48px;cursor:pointer;display:inline-block}
+    button.sub{background:#fff;color:var(--brand)}button:disabled,.pick.off{opacity:.45;cursor:default}
+    .pick input{position:absolute;opacity:0;width:1px;height:1px}.pick:focus-within{outline:3px solid #aeb0e6}
+    .row{display:flex;flex-wrap:wrap;gap:10px;margin-top:10px}
+    .job{border-top:1px solid var(--border);padding:12px 0}.job:first-child{border-top:0}
+    .name{font-weight:700;overflow-wrap:anywhere}.meta{color:var(--muted);font-size:14px}
+    progress{width:100%;height:14px;accent-color:var(--brand)}
+    ol{padding-left:1.4em;margin:6px 0}
+    pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;background:#f0f2f5;border-radius:10px;padding:10px;max-height:240px;overflow:auto}
+  </style>
+</head>
+<body>
+<main>
+  <h1>スマホとつなぐ（試し用）</h1>
+  <p class="meta">PC とスマホの間で、作業ZIPを直接やり取りできるかを試すページです。</p>
+  <p class="note">試し用です。現場の写真や作業ZIPの代わりに、なくなっても困らないファイルで試してください。</p>
+
+  <section class="card" id="pairCard">
+    <h2>1. スマホでこの QR を読む</h2>
+    <canvas id="qr" role="img" aria-label="スマホで読み取るQRコード"></canvas>
+    <ol>
+      <li>PC とスマホを、同じ会社の Wi-Fi（ネットワーク）につなぎます。</li>
+      <li>スマホのふつうの「カメラ」で QR を写し、出てきたリンクを開きます。</li>
+    </ol>
+    <p class="meta">QR には、つなぐための鍵が入っています。ほかの人に送らないでください。</p>
+    <div class="row"><button class="sub" id="renew" type="button">QR を作り直す</button></div>
+  </section>
+
+  <section class="card">
+    <h2 id="stateTitle">つながり</h2>
+    <div class="state" id="state" role="status">準備しています…</div>
+    <div id="help" hidden>
+      <p>つながらないときは、次を確かめてください。</p>
+      <ol>
+        <li>スマホが Wi-Fi につながっているか（モバイル通信ではつながりません）。</li>
+        <li>来客用の Wi-Fi ではないか（PC との通信を止めていることがあります）。</li>
+        <li>PC 側のページを開いたままにしているか。</li>
+      </ol>
+      <div class="row"><button type="button" id="retry">もう一度つなぐ</button><button class="sub" type="button" id="camRetry">カメラを許可してつなぐ</button></div>
+      <p class="meta" id="camNote">「カメラを許可」は、スマホの住所（社内のアドレス）を PC に伝えるために使います。映像は使わず、すぐ止めます。</p>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2 id="sendTitle">2. ファイルを送る</h2>
+    <label class="pick off" id="pickLabel"><span id="pickText">送るファイルを選ぶ</span><input type="file" id="file" disabled></label>
+    <p class="meta">送り終わるまで、両方の画面を開いたままにしてください。途中で切れても、開いたままなら続きから送ります。</p>
+    <div id="jobs" aria-live="polite"></div>
+  </section>
+
+  <section class="card">
+    <h2>試した結果</h2>
+    <p class="meta">うまくいかなかったときは、この内容を写して知らせてください（ファイル名は入りません）。</p>
+    <pre id="log"></pre>
+    <div class="row"><button class="sub" type="button" id="copy">結果をコピー</button></div>
+  </section>
+</main>
+<script type="module">
+// 測量フォトノート：PC とスマホの直接受け渡しの試し用ページ（普段の画面からは開かない）。
+// つなぐ相手を知らせる所だけ、登録のいらない公開の試験サーバー（MQTT・2 か所）を使う。本番にするときは自前の橋渡しに替える。
+// 橋渡しに渡す内容は QR の中の鍵で暗号にし、ファイルは中継なしで端末から端末へ直接送る。
+const $ = id => document.getElementById(id);
+const BLOCK = 4 * 1024 * 1024, WINDOW = 4, CHUNK = 64 * 1024;
+const enc = new TextEncoder(), dec = new TextDecoder();
+const b64 = u8 => { let s = ''; for (let i = 0; i < u8.length; i += 8192) s += String.fromCharCode(...u8.subarray(i, i + 8192)); return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); };
+const unb64 = s => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+const rnd = n => crypto.getRandomValues(new Uint8Array(n));
+const hex = u8 => [...u8].map(v => v.toString(16).padStart(2, '0')).join('');
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const mb = n => n < 1e6 ? `${(n / 1e3).toFixed(1)} KB` : `${(n / 1e6).toFixed(1)} MB`;
+
+// ── 記録（ファイル名は書かない） ──
+const t0 = Date.now(), lines = [];
+function log(text) { lines.push(`${((Date.now() - t0) / 1000).toFixed(1)}秒 ${text}`); if (lines.length > 200) lines.splice(5, 1); $('log').textContent = lines.join('\n'); }
+function setState(text, kind = '') { $('state').textContent = text; $('state').className = `state ${kind}`; }
+
+// ── QR コード（バイト・誤り訂正 M・型番 1〜10） ──
+function makeQR(text) {
+  const data = enc.encode(text), ECC = [0, 10, 16, 26, 18, 24, 16, 18, 22, 22, 26], BLK = [0, 1, 1, 1, 2, 2, 4, 4, 4, 5, 5];
+  const raw = v => { let r = (16 * v + 128) * v + 64; if (v >= 2) { const a = Math.floor(v / 7) + 2; r -= (25 * a - 10) * a - 55; if (v >= 7) r -= 36; } return r; };
+  let ver = 1; const cap = v => Math.floor(raw(v) / 8) - ECC[v] * BLK[v];
+  while (ver <= 10 && data.length * 8 + 4 + (ver < 10 ? 8 : 16) > cap(ver) * 8) ver++;
+  if (ver > 10) throw new Error('QR にするには長すぎます');
+  const bits = [], put = (v, n) => { for (let i = n - 1; i >= 0; i--) bits.push(v >>> i & 1); };
+  put(4, 4); put(data.length, ver < 10 ? 8 : 16); for (const b of data) put(b, 8);
+  const total = cap(ver) * 8; put(0, Math.min(4, total - bits.length)); while (bits.length % 8) bits.push(0);
+  for (let p = 0xec; bits.length < total; p ^= 0xec ^ 0x11) put(p, 8);
+  const cw = []; for (let i = 0; i < bits.length; i += 8) cw.push(bits.slice(i, i + 8).reduce((a, b) => a << 1 | b, 0));
+  const mul = (x, y) => { let z = 0; for (let i = 7; i >= 0; i--) { z = z << 1 ^ (z >>> 7) * 0x11d; z ^= (y >>> i & 1) * x; } return z; };
+  const deg = ECC[ver], gen = Array(deg).fill(0); gen[deg - 1] = 1;
+  for (let i = 0, root = 1; i < deg; i++, root = mul(root, 2)) for (let j = 0; j < deg; j++) { gen[j] = mul(gen[j], root); if (j + 1 < deg) gen[j] ^= gen[j + 1]; }
+  const nb = BLK[ver], all = Math.floor(raw(ver) / 8), short = nb - all % nb, len = Math.floor(all / nb), blocks = [];
+  for (let i = 0, k = 0; i < nb; i++) {
+    const d = cw.slice(k, k + len - deg + (i < short ? 0 : 1)); k += d.length; const rem = Array(deg).fill(0);
+    for (const b of d) { const f = b ^ rem.shift(); rem.push(0); gen.forEach((g, j) => { rem[j] ^= mul(g, f); }); }
+    if (i < short) d.push(null); blocks.push(d.concat(rem));
+  }
+  const out = []; for (let i = 0; i < blocks[0].length; i++) for (const b of blocks) if (b[i] !== null) out.push(b[i]);
+  const n = ver * 4 + 17, M = Array.from({ length: n }, () => Array(n).fill(0)), F = Array.from({ length: n }, () => Array(n).fill(false));
+  const set = (x, y, v) => { M[y][x] = v ? 1 : 0; F[y][x] = true; };
+  for (let i = 0; i < n; i++) { set(6, i, i % 2 === 0); set(i, 6, i % 2 === 0); }
+  for (const [cx, cy] of [[3, 3], [n - 4, 3], [3, n - 4]]) for (let dy = -4; dy <= 4; dy++) for (let dx = -4; dx <= 4; dx++) { const d = Math.max(Math.abs(dx), Math.abs(dy)), x = cx + dx, y = cy + dy; if (x >= 0 && x < n && y >= 0 && y < n) set(x, y, d !== 2 && d !== 4); }
+  const al = []; if (ver > 1) { const a = Math.floor(ver / 7) + 2, step = Math.ceil((n - 13) / (a * 2 - 2)) * 2; al.push(6); for (let i = a - 2, p = n - 7 - step * (a - 2); i >= 0; i--, p += step) al.push(p); }
+  al.forEach((ax, i) => al.forEach((ay, j) => { const e = al.length - 1; if (i === 0 && j === 0 || i === 0 && j === e || i === e && j === 0) return; for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) set(ax + dx, ay + dy, Math.max(Math.abs(dx), Math.abs(dy)) !== 1); }));
+  const format = mask => {
+    const v = 0 << 3 | mask; let rem = v; for (let i = 0; i < 10; i++) rem = rem << 1 ^ (rem >>> 9) * 0x537; const b = (v << 10 | rem) ^ 0x5412, bit = i => b >>> i & 1;
+    for (let i = 0; i <= 5; i++) set(8, i, bit(i)); set(8, 7, bit(6)); set(8, 8, bit(7)); set(7, 8, bit(8)); for (let i = 9; i < 15; i++) set(14 - i, 8, bit(i));
+    for (let i = 0; i < 8; i++) set(n - 1 - i, 8, bit(i)); for (let i = 8; i < 15; i++) set(8, n - 15 + i, bit(i)); set(8, n - 8, 1);
+  };
+  format(0);
+  if (ver >= 7) { let rem = ver; for (let i = 0; i < 12; i++) rem = rem << 1 ^ (rem >>> 11) * 0x1f25; const b = ver << 12 | rem; for (let i = 0; i < 18; i++) { const a = n - 11 + i % 3, c = Math.floor(i / 3); set(a, c, b >>> i & 1); set(c, a, b >>> i & 1); } }
+  let k = 0;
+  for (let right = n - 1; right >= 1; right -= 2) { if (right === 6) right = 5; for (let v = 0; v < n; v++) for (let j = 0; j < 2; j++) { const x = right - j, up = (right + 1 & 2) === 0, y = up ? n - 1 - v : v; if (!F[y][x] && k < out.length * 8) { M[y][x] = out[k >>> 3] >>> 7 - (k & 7) & 1; k++; } } }
+  const MASK = [(x, y) => (x + y) % 2, (x, y) => y % 2, x => x % 3, (x, y) => (x + y) % 3, (x, y) => (Math.floor(x / 3) + Math.floor(y / 2)) % 2, (x, y) => x * y % 2 + x * y % 3, (x, y) => (x * y % 2 + x * y % 3) % 2, (x, y) => ((x + y) % 2 + x * y % 3) % 2];
+  const apply = m => { for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) if (!F[y][x] && MASK[m](x, y) === 0) M[y][x] ^= 1; };
+  const score = () => {
+    let s = 0, dark = 0; const lineScore = a => { let r = 0, run = 1; for (let i = 1; i <= n; i++) { if (i < n && a[i] === a[i - 1]) run++; else { if (run >= 5) r += run - 2; run = 1; } } const t = a.join(''); for (const p of ['10111010000', '00001011101']) for (let i = t.indexOf(p); i >= 0; i = t.indexOf(p, i + 1)) r += 40; return r; };
+    for (let i = 0; i < n; i++) { s += lineScore(M[i]) + lineScore(M.map(r => r[i])); dark += M[i].reduce((a, b) => a + b, 0); }
+    for (let y = 0; y < n - 1; y++) for (let x = 0; x < n - 1; x++) if (M[y][x] === M[y][x + 1] && M[y][x] === M[y + 1][x] && M[y][x] === M[y + 1][x + 1]) s += 3;
+    return s + Math.floor(Math.abs(dark * 20 - n * n * 10) / (n * n)) * 10;
+  };
+  let best = 0, bs = Infinity; for (let m = 0; m < 8; m++) { apply(m); format(m); const s = score(); if (s < bs) { bs = s; best = m; } apply(m); }
+  apply(best); format(best); return M;
+}
+function drawQR(canvas, text) {
+  const M = makeQR(text), q = 4, s = 8, n = M.length + q * 2, g = canvas.getContext('2d'); canvas.width = canvas.height = n * s;
+  g.fillStyle = '#fff'; g.fillRect(0, 0, n * s, n * s); g.fillStyle = '#000';
+  M.forEach((r, y) => r.forEach((v, x) => { if (v) g.fillRect((x + q) * s, (y + q) * s, s, s); }));
+}
+
+// ── つなぐ相手を知らせる所（橋渡し）。中身は鍵で暗号にする ──
+let key, room, isHost, partner = '', closing = false, sigs = [];
+const BROKERS = [['A', 'wss://broker.emqx.io:8084/mqtt'], ['B', 'wss://broker.hivemq.com:8884/mqtt']];
+async function seal(o) { const iv = rnd(12), c = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, enc.encode(JSON.stringify(o)))); return `${b64(iv)}.${b64(c)}`; }
+async function open(s) { const [a, b] = String(s).split('.'); return JSON.parse(dec.decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(a) }, key, unb64(b)))); }
+const mstr = s => { const b = enc.encode(s); return [b.length >> 8, b.length & 255, ...b]; };
+const mpkt = (head, body) => { const l = []; let n = body.length; do { let d = n % 128; n = Math.floor(n / 128); if (n) d |= 128; l.push(d); } while (n); return new Uint8Array([head, ...l, ...body]); };
+/** MQTT 3.1.1 のうち、知らせを送る・受けるのに要る分だけ（QoS 0・残さない） */
+class Signal {
+  constructor([name, url], topicIn) { Object.assign(this, { name, url, topicIn, ready: false, tries: 0, dead: false }); this.connect(); }
+  connect() {
+    if (this.dead) return; clearTimeout(this.again); let sock; try { sock = this.ws = new WebSocket(this.url, 'mqtt'); } catch { this.retry(); return; }
+    let buf = new Uint8Array(0); sock.binaryType = 'arraybuffer'; const slow = setTimeout(() => sock.close(), 15000);
+    sock.onopen = () => sock.send(mpkt(0x10, [...mstr('MQTT'), 4, 2, 0, 60, ...mstr(`spn${hex(rnd(8))}`)]));
+    sock.onmessage = e => {
+      const add = new Uint8Array(e.data), all = new Uint8Array(buf.length + add.length); all.set(buf); all.set(add, buf.length); buf = all;
+      for (;;) {
+        let len = 0, mulp = 1, p = 1; for (;; p++) { if (p >= buf.length) return; len += (buf[p] & 127) * mulp; mulp *= 128; if (!(buf[p] & 128)) { p++; break; } if (p > 4) { sock.close(); return; } }
+        if (len > 65536) { sock.close(); return; } if (buf.length < p + len) return; const type = buf[0] >> 4, body = buf.slice(p, p + len); buf = buf.slice(p + len);
+        if (type === 2) { if (body[1] !== 0) { sock.close(); return; } sock.send(mpkt(0x82, [0, 1, ...mstr(this.topicIn), 0])); }
+        else if (type === 9) { clearTimeout(slow); this.ready = true; this.tries = 0; clearInterval(this.beat); this.beat = setInterval(() => { if (sock.readyState === 1) sock.send(new Uint8Array([0xc0, 0])); }, 25000); log(`橋渡し${this.name} につながった`); onSignalReady(); }
+        else if (type === 3) { const n = body[0] << 8 | body[1]; onSignal(dec.decode(body.subarray(2 + n))); }
+      }
+    };
+    sock.onclose = () => { clearTimeout(slow); clearInterval(this.beat); if (sock !== this.ws || this.dead) return; this.ready = false; this.retry(); };
+  }
+  retry() { this.tries++; if (this.tries === 1 || this.tries === 5) log(`橋渡し${this.name} につながらない（${this.tries}回目）`); if (!linked() && sigs.length && sigs.every(s => !s.ready && s.tries >= 2)) { setState('橋渡しのサーバーにつながりません。会社のネットワークで止められているかもしれません。つなぎ直しています…', 'bad'); showHelp(); } clearTimeout(this.again); this.again = setTimeout(() => this.connect(), Math.min(20000, 2000 * this.tries)); }
+  send(topic, text) { if (this.ready && this.ws.readyState === 1) this.ws.send(mpkt(0x30, [...mstr(topic), ...enc.encode(text)])); }
+  stop() { this.dead = true; clearTimeout(this.again); clearInterval(this.beat); this.ws?.close(); }
+}
+const topicOf = host => `survey-photo-note/${room}/${host ? 'pc' : 'phone'}`;
+const signalReady = () => sigs.some(s => s.ready);
+function connectSignal() { sigs.forEach(s => s.stop()); sigs = []; sigs = BROKERS.map(b => new Signal(b, topicOf(isHost))); }
+function onSignalReady() { if (linked()) return; if (isHost) { if (!pc || pc.connectionState !== 'connecting') setState('スマホが QR を読むのを待っています…'); } else if (!offerNo) startOffer(); }
+async function onSignal(text) { let p; try { p = await open(text); } catch { log('鍵の合わない知らせを捨てた'); return; } if (isHost && p.k === 'offer') onOffer(p); if (!isHost && p.k === 'answer') onAnswer(p); }
+async function tell(o) { const e = await seal(o); sigs.forEach(s => s.send(topicOf(!isHost), e)); }
+const showHelp = () => { $('help').hidden = false; $('retry').parentElement.hidden = $('camNote').hidden = isHost; };
+
+// ── 端末から端末への直接のつながり（中継サーバーは使わない） ──
+let pc, dc, offerNo = '', lastAnswer = null, nowNo = '', offerTimer, links = 0;
+const linked = () => dc?.readyState === 'open';
+const gathered = p => new Promise(r => { if (p.iceGatheringState === 'complete') return r(); const t = setTimeout(r, 2500); p.addEventListener('icegatheringstatechange', () => { if (p.iceGatheringState === 'complete') { clearTimeout(t); r(); } }); });
+const kinds = sdp => { const c = [...String(sdp).matchAll(/a=candidate:\S+ \d+ (\S+) \d+ (\S+) \d+ typ (\S+)/g)]; return `${c.length}件（${c.some(x => x[2].endsWith('.local')) ? '名前だけ' : c.length ? 'アドレスあり' : 'なし'}）`; };
+function newPC() {
+  if (pc) { const old = pc; old.onconnectionstatechange = null; old.ondatachannel = null; if (dc) dc.onclose = dc.onopen = dc.onmessage = null; old.close(); }
+  dc = null; const p = pc = new RTCPeerConnection({ iceServers: [] });
+  p.onconnectionstatechange = () => { if (p !== pc) return; log(`つながりの状態：${p.connectionState}`); if (p.connectionState === 'failed') lost(); };
+  return p;
+}
+function useChannel(ch) {
+  dc = ch; ch.binaryType = 'arraybuffer'; ch.bufferedAmountLowThreshold = 512 * 1024;
+  ch.onopen = async () => {
+    links++; clearTimeout(offerTimer); $('help').hidden = true; $('pairCard').hidden = true; setPick(true);
+    setState('✓ つながりました（同じネットワークの中で直接）', 'ok'); log(`直接つながった（${links}回目・1回の大きさの上限 ${pc.sctp?.maxMessageSize ?? '不明'}）`);
+    if (out && !out.done) offerFile(); nextOut();
+  };
+  ch.onmessage = e => { rx = rx.then(() => onData(ch, e.data)).catch(err => { log(`受け取りの失敗：${err.message}`); }); };
+  ch.onclose = () => { if (ch === dc) lost(); };
+}
+function lost() {
+  setPick(false); if (out) out.gen++; if (closing) return;
+  if (isHost) { setState('つながりが切れました。スマホの画面を開くと、つなぎ直します…', 'bad'); $('pairCard').hidden = false; showHelp(); }
+  else { setState('つながりが切れました。つなぎ直しています…', 'bad'); clearTimeout(offerTimer); offerTimer = setTimeout(startOffer, 1500); }
+}
+let offering = false, offerCount = 0;
+async function startOffer() {
+  if (isHost || linked() || offering || !signalReady()) return; offering = true; clearTimeout(offerTimer);
+  try {
+    offerCount++; setState('PC につないでいます…'); const p = newPC(); useChannel(p.createDataChannel('spn', { ordered: true }));
+    await p.setLocalDescription(await p.createOffer()); await gathered(p); if (p !== pc) return;
+    offerNo = hex(rnd(6)); log(`つなぐ知らせを送る（${offerCount}回目・候補 ${kinds(p.localDescription.sdp)}）`);
+    await tell({ k: 'offer', n: offerNo, c: partner, sdp: p.localDescription.sdp });
+    offerTimer = setTimeout(() => { if (linked()) return; showHelp(); if (offerCount % 8 === 0) { setState('つながりませんでした。下を確かめてから「もう一度つなぐ」を押してください。', 'bad'); return; } setState('まだつながりません。つなぎ直しています…', 'bad'); startOffer(); }, 12000);
+  } catch (e) { log(`つなぐ準備の失敗：${e.message}`); offerTimer = setTimeout(startOffer, 4000); } finally { offering = false; }
+}
+async function onOffer(m) {
+  if (partner && m.c !== partner) { log('別のスマホからの知らせを断った'); tell({ k: 'answer', n: m.n, busy: true }); return; }
+  if (nowNo === m.n) return; // 2 か所の橋渡しから同じ知らせが届く
+  nowNo = m.n; partner = m.c; setState('スマホとつないでいます…'); log(`スマホから知らせが来た（候補 ${kinds(m.sdp)}）`);
+  const p = newPC(); p.ondatachannel = e => useChannel(e.channel);
+  try { await p.setRemoteDescription({ type: 'offer', sdp: m.sdp }); await p.setLocalDescription(await p.createAnswer()); await gathered(p); if (p !== pc) return; lastAnswer = { k: 'answer', n: m.n, sdp: p.localDescription.sdp }; log(`返事を送る（候補 ${kinds(p.localDescription.sdp)}）`); await tell(lastAnswer); }
+  catch (e) { log(`返事の失敗：${e.message}`); }
+}
+async function onAnswer(m) {
+  if (m.n !== offerNo || !pc || pc.signalingState !== 'have-local-offer') return;
+  if (m.busy) { clearTimeout(offerTimer); setState('この QR は、もう別のスマホが使っています。PC で「QR を作り直す」を押してください。', 'bad'); return; }
+  log(`PC から返事が来た（候補 ${kinds(m.sdp)}）`); try { await pc.setRemoteDescription({ type: 'answer', sdp: m.sdp }); } catch (e) { log(`返事の読み取り失敗：${e.message}`); }
+}
+
+// ── ファイルの受け渡し（4MB ごとに照合・途中で切れたら続きから） ──
+let out = null, inc = null, rx = Promise.resolve(), wake = null; const queue = [];
+const say = o => { if (linked()) dc.send(JSON.stringify(o)); };
+const digest = async buf => b64(new Uint8Array(await crypto.subtle.digest('SHA-256', buf)));
+async function keepAwake(on) { try { if (on && !wake && navigator.wakeLock) { wake = await navigator.wakeLock.request('screen'); wake.addEventListener('release', () => { wake = null; }); } else if (!on && wake) { await wake.release(); wake = null; } } catch { wake = null; } }
+const busy = () => Boolean(out && !out.done || inc && !inc.done);
+function setPick(on) { $('file').disabled = !on; $('pickLabel').classList.toggle('off', !on); }
+function jobView(title, size) {
+  const el = document.createElement('div'); el.className = 'job'; const name = document.createElement('div'); name.className = 'name'; name.textContent = title; const bar = document.createElement('progress'); bar.max = size; bar.value = 0; const meta = document.createElement('div'); meta.className = 'meta'; const row = document.createElement('div'); row.className = 'row'; el.append(name, bar, meta, row); $('jobs').prepend(el);
+  return { row, show(done, start, from) { bar.value = done; const s = (Date.now() - start) / 1000; meta.textContent = `${mb(done)} / ${mb(size)}　${s > 0.5 ? `毎秒 ${mb((done - from) / s)}` : ''}`; }, end(text) { bar.value = size; meta.textContent = text; }, say(text) { meta.textContent = text; } };
+}
+function nextOut() { if ((!out || out.done) && queue.length && linked()) { const file = queue.shift(); out = { id: hex(rnd(6)), file, n: Math.ceil(file.size / BLOCK), acked: 0, gen: 0, done: false, start: 0, view: jobView(`送る：${file.name}`, file.size) }; offerFile(); } }
+function offerFile() { keepAwake(true); out.view.say('相手の準備を待っています…'); say({ t: 'file', id: out.id, name: out.file.name, size: out.file.size, type: out.file.type, bs: BLOCK }); }
+async function pump(from, g) {
+  const o = out, gen = ++o.gen, ch = dc; o.acked = from; if (!o.start) { o.start = Date.now(); log(`送り始め：${mb(o.file.size)}`); } else log(`続きから送る（${from}/${o.n}）`);
+  const alive = () => o.gen === gen && ch === dc && ch.readyState === 'open'; const since = Date.now(), base = from * BLOCK; o.tick = () => o.view.show(Math.min(o.acked * BLOCK, o.file.size), since, base);
+  say({ t: 'from', id: o.id, i: from, g });
+  try {
+    for (let i = from; i < o.n; i++) {
+      while (alive() && i - o.acked >= WINDOW) await sleep(15); if (!alive()) return;
+      const buf = await o.file.slice(i * BLOCK, (i + 1) * BLOCK).arrayBuffer(), h = await digest(buf), size = Math.min(CHUNK, pc.sctp?.maxMessageSize || CHUNK);
+      for (let k = 0; k < buf.byteLength; k += size) { while (alive() && ch.bufferedAmount > 2 * 1024 * 1024) await Promise.race([new Promise(r => ch.addEventListener('bufferedamountlow', r, { once: true })), sleep(200)]); if (!alive()) return; ch.send(new Uint8Array(buf, k, Math.min(size, buf.byteLength - k))); }
+      say({ t: 'block', id: o.id, i, h });
+    }
+  } catch (e) { if (!alive()) return; log(`送りの失敗：${e.name} ${e.message}`); o.done = true; say({ t: 'stop', id: o.id }); o.view.say(`送れませんでした：ファイルを読めません（${e.name}）。もう一度選んでください。`); keepAwake(busy()); nextOut(); }
+}
+async function onData(ch, data) {
+  if (ch !== dc) return;
+  if (typeof data !== 'string') { if (inc && inc.live) { inc.parts.push(data); inc.got += data.byteLength; } return; }
+  const m = JSON.parse(data);
+  if (m.t === 'file') {
+    if (!inc || inc.id !== m.id) { const n = Math.ceil(m.size / m.bs); inc = { id: m.id, name: String(m.name || 'ファイル').slice(0, 200), size: m.size, type: m.type, bs: m.bs, n, blocks: [], parts: [], got: 0, live: false, g: 0, done: false, start: Date.now(), view: jobView(`受け取る：${String(m.name).slice(0, 200)}`, m.size) }; log(`受け取り始め：${mb(m.size)}`); }
+    if (inc.done) { say({ t: 'done', id: inc.id }); return; } keepAwake(true); ask(); return;
+  }
+  if (m.t === 'ready' && out?.id === m.id && !out.done) { pump(m.have, m.g); return; }
+  if (m.t === 'from' && inc?.id === m.id) { inc.live = m.g === inc.g; inc.parts = []; inc.got = 0; inc.since = Date.now(); inc.base = inc.blocks.length * inc.bs; return; }
+  if (m.t === 'block' && inc?.id === m.id && inc.live) {
+    const blob = new Blob(inc.parts), buf = await blob.arrayBuffer(); inc.parts = []; inc.got = 0;
+    if (m.i !== inc.blocks.length || await digest(buf) !== m.h) { inc.bad = (inc.bad || 0) + 1; log(`照合が合わないので送り直してもらう（${m.i}）`); if (inc.bad > 5) { inc.live = false; inc.done = true; inc.view.say('受け取れませんでした（照合が合いません）'); say({ t: 'fail', id: inc.id }); return; } ask(); return; }
+    inc.blocks.push(blob); say({ t: 'ack', id: inc.id, i: m.i }); inc.view.show(Math.min(inc.blocks.length * inc.bs, inc.size), inc.since, inc.base); if (inc.blocks.length === inc.n) finish(); return;
+  }
+  if (m.t === 'ack' && out?.id === m.id) { out.acked = m.i + 1; out.tick?.(); return; }
+  if ((m.t === 'done' || m.t === 'fail') && out?.id === m.id && !out.done) { out.done = true; out.gen++; const s = (Date.now() - out.start) / 1000; if (m.t === 'done') { out.view.end(`✓ 送り終わりました（${mb(out.file.size)}・${s.toFixed(1)}秒）。相手の画面で「保存」を押してください。`); log(`送り終わり：${mb(out.file.size)}・${s.toFixed(1)}秒`); } else { out.view.say('送れませんでした（照合が合いません）'); log('送りの失敗：照合'); } keepAwake(busy()); nextOut(); return; }
+  if (m.t === 'stop' && inc?.id === m.id) { inc.live = false; inc.done = true; inc.view.say('相手がやめました'); keepAwake(busy()); }
+}
+function ask() { inc.live = false; inc.g++; inc.parts = []; say({ t: 'ready', id: inc.id, have: inc.blocks.length, g: inc.g }); }
+function finish() {
+  const r = inc; r.done = true; r.live = false; const blob = new Blob(r.blocks, { type: r.type || 'application/octet-stream' }), s = (Date.now() - r.start) / 1000; r.blocks = []; if (blob.size !== r.size) { r.view.say('受け取れませんでした（大きさが違います）'); say({ t: 'fail', id: r.id }); return; }
+  say({ t: 'done', id: r.id }); r.view.end(`✓ 受け取りました（${mb(r.size)}・${s.toFixed(1)}秒・中身の照合 OK）`); log(`受け取り終わり：${mb(r.size)}・${s.toFixed(1)}秒・照合OK`);
+  const url = URL.createObjectURL(blob), a = document.createElement('button'); a.type = 'button'; a.textContent = isHost ? 'この PC に保存' : 'スマホに保存'; a.onclick = () => { const l = document.createElement('a'); l.href = url; l.download = r.name; document.body.append(l); l.click(); l.remove(); log('保存を押した'); }; r.view.row.append(a); keepAwake(busy());
+}
+
+// ── はじめ ──
+async function newRoom() {
+  const secret = rnd(16); room = hex(rnd(10)); partner = ''; lastAnswer = null; nowNo = ''; key = await crypto.subtle.importKey('raw', secret, 'AES-GCM', false, ['encrypt', 'decrypt']);
+  const url = `${location.origin}${location.pathname}#1.${room}.${b64(secret)}`; drawQR($('qr'), url); window.__pairURL = url; setState('準備しています…'); connectSignal();
+}
+async function start() {
+  log(`${isHost ? 'PC 側' : 'スマホ側'}　${navigator.userAgent}`);
+  if (!window.RTCPeerConnection || !crypto.subtle) { setState('このブラウザーでは使えません。', 'bad'); return; }
+  if (isHost) { await newRoom(); return; }
+  $('pairCard').hidden = true; $('sendTitle').textContent = '2. ファイルを送る（PC からも届きます）'; $('pickText').textContent = 'PC へ送るファイルを選ぶ';
+  await joinRoom();
+}
+async function joinRoom() {
+  const [, r, s] = link; room = r; let c; try { c = sessionStorage.getItem('spn-c'); if (!c) { c = hex(rnd(8)); sessionStorage.setItem('spn-c', c); } } catch { c = hex(rnd(8)); }
+  partner = c; key = await crypto.subtle.importKey('raw', unb64(s), 'AES-GCM', false, ['encrypt', 'decrypt']); setState('PC につないでいます…'); connectSignal();
+}
+const found = /^#1\.([0-9a-f]{20})\.([A-Za-z0-9_-]{22})$/.exec(location.hash), link = found; isHost = !found;
+$('renew').onclick = () => { if (busy() && !confirm('送っている途中です。QR を作り直すと、途中のものは送り直しになります。作り直しますか？')) return; closing = true; newPC(); closing = false; setPick(false); if (out && !out.done) { out.done = true; out.view.say('やめました'); } if (inc && !inc.done) { inc.done = true; inc.view.say('やめました'); } $('help').hidden = true; newRoom(); };
+$('retry').onclick = () => { clearTimeout(offerTimer); if (signalReady()) startOffer(); else connectSignal(); };
+$('camRetry').onclick = async () => { clearTimeout(offerTimer); let st; try { st = await navigator.mediaDevices.getUserMedia({ video: true }); log('カメラの許可あり'); await startOffer(); } catch (e) { log(`カメラの許可なし：${e.name}`); startOffer(); } finally { st?.getTracks().forEach(t => t.stop()); } };
+$('file').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (!f) return; if (!f.size) { alert('空のファイルは送れません。'); return; } queue.push(f); nextOut(); if (queue.length) log(`順番待ち ${queue.length}件`); };
+$('copy').onclick = async () => { try { await navigator.clipboard.writeText(lines.join('\n')); $('copy').textContent = 'コピーしました'; } catch { const r = document.createRange(); r.selectNodeContents($('log')); getSelection().removeAllRanges(); getSelection().addRange(r); $('copy').textContent = '選びました（長押しでコピー）'; } setTimeout(() => { $('copy').textContent = '結果をコピー'; }, 2500); };
+document.addEventListener('visibilitychange', () => { log(document.hidden ? '画面が隠れた' : '画面に戻った'); if (!document.hidden) { if (busy()) keepAwake(true); sigs.forEach(s => { if (!s.ready && s.ws?.readyState > 1) s.connect(); }); if (!isHost && !linked()) { clearTimeout(offerTimer); startOffer(); } } });
+addEventListener('hashchange', () => location.reload());
+addEventListener('beforeunload', e => { if (busy()) { e.preventDefault(); e.returnValue = ''; } });
+start().catch(e => { setState('準備できませんでした。ページを開き直してください。', 'bad'); log(`準備の失敗：${e.message}`); });
+window.__spnTest = { makeQR, get out() { return out; }, get inc() { return inc; }, drop() { dc?.close(); }, pick(f) { queue.push(f); nextOut(); }, lines };
+</script>
+</body>
+</html>
