@@ -40,6 +40,19 @@ export function renameGroup(project, id, name) {
   });
 }
 
+/** 記録対象がない路線だけを消す（間違えて足した路線用）。 */
+export function deleteEmptyGroup(project, id) {
+  return changeProject(project, next => {
+    const group = next.groups.find(item => item.id === id);
+    if (!group) fail('路線が見つかりません。');
+    if (next.targets.some(target => target.groupId === id)) fail('記録対象がある路線は消せません。先に記録対象を消すか、別の路線へ移してください。');
+    next.groups = next.groups.filter(item => item.id !== id);
+    if (next.reportSettings?.groups) delete next.reportSettings.groups[id];
+    for (const entry of next.baseImports ?? []) if (entry.groupId === id) entry.groupId = null;
+    return group;
+  });
+}
+
 export function updateTarget(project, id, updates) {
   return changeProject(project, next => {
     if (!object(updates) || Object.keys(updates).some(key => !['name', 'groupId'].includes(key))) fail('変更できるのは管理名と所属グループです。用途は変えられません。');

@@ -11,7 +11,7 @@ export function renderAppShell({version='v0.6.0',iconURL=new URL('../icon.svg',i
   ${renderNotificationShell()}
   <div id="app"><div class="empty-state">一時保存を確認しています…</div></div><footer>入れた写真は加工せず保持します（「CALSの大きさにする」を使った時だけ小さくします）。調書・写真帳の出力後も、作業ZIPを保存してください。<br><span>帳票は簡易様式です。試験計算・合否判定は行いません。</span></footer></main>
   ${transferDialogFrame()}${editorDialogFrame()}${photoDrawerFrame()}${previewDialogFrame()}
-  <input id="cameraInput" type="file" accept="image/jpeg,image/png,image/webp" capture="environment" hidden><input id="photoInput" type="file" accept="image/jpeg,image/png,image/webp" hidden><input id="packageInput" type="file" accept=".zip,application/zip,application/x-zip-compressed" hidden>`;
+  <input id="cameraInput" type="file" accept="image/jpeg,image/png,image/webp" capture="environment" hidden><input id="photoInput" type="file" accept="image/jpeg,image/png,image/webp" hidden><input id="packageInput" type="file" multiple accept=".zip,application/zip,application/x-zip-compressed" hidden>`;
 }
 export function mountAppShell(){
   document.getElementById('appShell').innerHTML=renderAppShell({version:`v${document.querySelector('meta[name="app-version"]')?.content||'0.6.0'}`});

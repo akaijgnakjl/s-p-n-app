@@ -148,7 +148,7 @@ export function createTransfer({ onChange = () => {}, onFile = () => {}, onOpene
   // ── 工事データの受け渡し（4MB ごとに照合・途中で切れたら続きから） ──
   const say = o => { if (linked()) dc.send(JSON.stringify(o)); };
   async function keepAwake(on) { try { if (on && !wake && navigator.wakeLock) { wake = await navigator.wakeLock.request('screen'); wake.addEventListener('release', () => { wake = null; }); } else if (!on && wake) { await wake.release(); wake = null; } } catch { wake = null; } }
-  function newJob(id, dir, name, size) { const job = { id, dir, name, size, done: 0, rate: 0, state: 'waiting', text: '相手の準備を待っています…' }; state.jobs.unshift(job); if (state.jobs.length > 10) state.jobs.pop(); changed(); return job; }
+  function newJob(id, dir, name, size) { const job = { id, dir, name, size, done: 0, rate: 0, state: 'waiting', text: '相手の準備を待っています…' }; state.jobs.unshift(job); if (state.jobs.length > 40) state.jobs.pop(); changed(); return job; }
   function moved(job, bytes, since, base) { const s = (Date.now() - since) / 1000; job.done = Math.min(bytes, job.size); job.state = 'moving'; job.rate = s > 0.5 ? (job.done - base) / s : 0; job.text = `${sizeLabel(job.done)} / ${sizeLabel(job.size)}${job.rate ? `　毎秒 ${sizeLabel(job.rate)}` : ''}`; changed(); }
   function ended(job, ok, text) { if (ok) job.done = job.size; job.state = ok ? 'done' : 'failed'; job.text = text; void keepAwake(busy()); changed(); }
   function nextOut() { if ((!out || out.done) && queue.length && linked()) { const { id, blob, name } = queue.shift(); out = { id, file: blob, name, n: Math.ceil(blob.size / BLOCK), acked: 0, gen: 0, done: false, start: 0, job: state.jobs.find(j => j.id === id) }; offerFile(); } }
@@ -236,6 +236,6 @@ export function createTransfer({ onChange = () => {}, onFile = () => {}, onOpene
   return {
     state, host, join, send, retry() { if (state.role !== 'guest' || linked()) return; clearTimeout(offerTimer); if (signalReady()) void startOffer(); else connectSignal(); },
     tellOpened(id) { if (linked()) say({ t: 'opened', id }); else openedLater.push(id); },
-    close() { reset(); changed(); }, get linked() { return linked(); }, get busy() { return busy(); }, drop() { dc?.close(); },
+    close() { reset(); changed(); }, get linked() { return linked(); }, get busy() { return busy(); }, get receiving() { return Boolean(inc && !inc.done); }, drop() { dc?.close(); },
   };
 }

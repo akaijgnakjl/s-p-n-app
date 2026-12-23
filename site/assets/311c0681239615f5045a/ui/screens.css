@@ -538,7 +538,29 @@ main, body.has-project main { padding:var(--space-3); }
 .transfer-actions { flex-wrap:wrap; }
 .transfer-actions:not(:has(.button:not([hidden]))) { display:none; }
 .header-tools .transfer-status { border-color:#b7d9c0; background:#eaf6ee; color:#1d6b38; }
+.transfer-pick { display:grid; gap:var(--space-1); }
+.transfer-pick:empty { display:none; }
+.transfer-all:not([hidden]) { display:grid; gap:var(--space-2); padding:var(--space-3); border:1px solid var(--brand-line); border-radius:var(--control-radius); background:var(--brand-soft); }
 .transfer-panel { margin-bottom:var(--space-4); }
+/* 待機中の工事：切り替えの小窓と最初の画面で共通。 */
+.standby-panel, .standby-list { display:grid; gap:var(--space-3); }
+.standby-panel > h3 { margin:var(--space-2) 0 0; font-size:var(--font-subtitle); }
+.standby-home { margin-bottom:var(--space-4); }
+.standby-home .standby-list { margin-top:var(--space-3); }
+.standby-card { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:var(--space-3); padding:var(--space-3) var(--space-4); border:1px solid var(--border); border-radius:var(--control-radius); background:var(--paper); }
+.standby-card.is-open { border:2px solid var(--success); background:var(--success-soft); }
+.standby-text { flex:1 1 260px; min-width:0; }
+.standby-text h4 { margin:0; font-size:var(--font-subtitle); overflow-wrap:anywhere; }
+.standby-text p { margin:var(--space-half) 0 0; color:var(--muted); font-size:var(--font-data); overflow-wrap:anywhere; }
+.standby-text p.standby-unsaved { color:var(--warning); font-weight:700; }
+.standby-actions { margin:0; flex-wrap:wrap; }
+.standby-compare { width:100%; border-collapse:collapse; margin-top:var(--space-2); font-size:var(--font-data); }
+.standby-compare th, .standby-compare td { padding:var(--space-1) var(--space-2); border-bottom:1px solid var(--border); text-align:left; }
+.switch-project small { margin-left:var(--space-2); color:var(--brand); font-weight:700; white-space:nowrap; }
+@media(max-width:760px) { body .project-bar { flex-wrap:wrap; } body .project-bar > .switch-project { flex:1 1 100%; max-width:none; } }
+.seika-route { margin-top:var(--space-4); padding-top:var(--space-3); border-top:2px solid var(--brand-line); }
+.seika-route-title { margin:0 0 var(--space-2); }
+.seika-place { margin-block:var(--space-2); }
 .photo-size-panel { margin-top:var(--space-3); }
 .handoff-layout { margin-top:var(--space-4); }
 .import-newer { border-color:var(--warning); background:var(--warning-soft); color:var(--warning); }

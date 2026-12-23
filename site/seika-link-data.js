@@ -41,13 +41,37 @@ export function readOutbox(raw) {
   if (typeof raw.id !== 'string' || !/^[A-Za-z0-9_-]{1,32}$/.test(raw.id)) fail('成果作成から送られた中身の番号が正しくありません。');
   const project = object(raw.project) ? raw.project : {}, section = object(project.section) ? project.section : {};
   const list = (value, label) => { if (value === undefined || value === null) return []; if (!Array.isArray(value) || value.length > 2000 || value.some(item => !object(item))) fail(`成果作成から送られた${label}が正しくありません。`); return value; };
+  const name = str(project.name, '工事名', 100);
+  const readPart = item => ({ route: str(item.route, '路線名'), section: Object.fromEntries(['start', 'end', 'excluded', 'notation', 'length'].map(field => [field, str(object(item.section) ? item.section[field] : '', '施工区間', 30)])),
+    benches: list(item.benches, '仮ベンチ').map(item => ({ name: str(item.name, '仮ベンチの点名'), was: str(item.was, '前の点名'), no: Number.isSafeInteger(item.no) && item.no >= 0 ? item.no : null, station: str(item.station, '測点'), position: str(item.position, '位置'), height: str(item.height, '高さ'), remarks: str(item.remarks, '備考') })),
+    controls: list(item.controls, '基準点').map(item => ({ name: str(item.name, '基準点の点名'), was: str(item.was, '前の点名'), x: str(item.x, 'X座標'), y: str(item.y, 'Y座標'), h: str(item.h, '高さ'), kind: str(item.kind, '点の種類'), need: item.need !== false, category: ['新設', '検測'].includes(item.category) ? item.category : (item.need === false ? '検測' : '新設') })) });
+  // routes があれば、同じ工事の路線を全部まとめて送ったもの。無ければ今までどおり1路線だけ。
+  const routes = list(raw.routes, '路線').slice(0, 50), sent = (routes.length ? routes : [{ route: project.route, section, benches: raw.benches, controls: raw.controls }]).map(readPart);
+  if (sent.length > 1 && (sent.some(part => !part.route) || new Set(sent.map(part => key(part.route))).size !== sent.length)) fail('成果作成から送られた路線名が空か、重なっています。');
+  const parts = sent.map(({ route, section: partSection, benches, controls }) => ({ route, outbox: { id: raw.id, project: { name, route, section: partSection }, benches, controls } }));
   return {
     id: raw.id, sentAt: str(raw.sentAt, '送った日時', 40),
     from: { app: str(raw.from?.app, 'アプリ名', 100), ver: str(raw.from?.ver, '版', 30), site: str(raw.from?.site, '現場名', 300) },
-    project: { name: str(project.name, '工事名', 100), route: str(project.route, '路線名'), section: Object.fromEntries(['start', 'end', 'excluded', 'notation', 'length'].map(name => [name, str(section[name], '施工区間', 30)])) },
-    benches: list(raw.benches, '仮ベンチ').map(item => ({ name: str(item.name, '仮ベンチの点名'), was: str(item.was, '前の点名'), no: Number.isSafeInteger(item.no) && item.no >= 0 ? item.no : null, station: str(item.station, '測点'), position: str(item.position, '位置'), height: str(item.height, '高さ'), remarks: str(item.remarks, '備考') })),
-    controls: list(raw.controls, '基準点').map(item => ({ name: str(item.name, '基準点の点名'), was: str(item.was, '前の点名'), x: str(item.x, 'X座標'), y: str(item.y, 'Y座標'), h: str(item.h, '高さ'), kind: str(item.kind, '点の種類'), need: item.need !== false, category: ['新設', '検測'].includes(item.category) ? item.category : (item.need === false ? '検測' : '新設') })),
+    ...parts[0].outbox, parts,
   };
+}
+
+/**
+ * 入れる先の工事を選ぶ。places は [{id, name, routes:[路線名], open}]。工事名が同じもののうち、送られた路線を多く持つ方。
+ * 同じなら開いている工事。工事名が合うものが無ければ null（選んでもらう）。送られた工事名が空なら、開いている工事。
+ */
+export function chooseLinkProject(places, outbox) {
+  const wanted = key(outbox.project.name), open = places.find(place => place.open) ?? null;
+  if (!wanted) return open;
+  const score = place => outbox.parts.filter(part => part.route && place.routes.some(route => key(route) === key(part.route))).length + (place.open ? 0.5 : 0);
+  return places.filter(place => key(place.name) === wanted).sort((a, b) => score(b) - score(a))[0] ?? null;
+}
+/** 入れる先の路線：同じ名前の路線の id。路線がまだ無ければ 'new'。違う名前しか無ければ ''（黙って別の路線へ入れず、選んでもらう）。 */
+export function chooseLinkRoute(project, routeName, activeGroupId = null) {
+  const routes = (project?.groups || []).filter(group => group.kind === '路線');
+  if (!routes.length) return 'new';
+  if (!routeName) return (routes.find(group => group.id === activeGroupId) || (routes.length === 1 ? routes[0] : null))?.id ?? '';
+  return routes.find(group => key(group.name) === key(routeName))?.id ?? '';
 }
 
 /** 入れる先の路線：成果作成と同じ名前の路線 → 表示中の路線 → 最初の路線。無ければ null（入れるときに作る）。 */
@@ -58,8 +82,9 @@ export function routeGroupFor(project, routeName = '', activeGroupId = null) {
 
 function fieldsOf(target) { return target?.records?.[0]?.reportFields || {}; }
 
-function matchTargets(project, useCase, items, groupId, useNumber) {
-  const all = (project?.targets || []).filter(target => target.useCase === useCase), used = new Set();
+function matchTargets(project, useCase, items, groupId, useNumber, scoped) {
+  // 路線が2本以上ある時は、ほかの路線の同じ番号の点（A線の KBM1 と B線の KBM1）を取り違えない。
+  const all = (project?.targets || []).filter(target => target.useCase === useCase && (!scoped || target.groupId === groupId || target.groupId === null)), used = new Set();
   const inGroup = all.filter(target => target.groupId === groupId);
   const pick = (list, test) => list.find(target => !used.has(target.id) && test(target));
   // 成果作成で番号を振り直した点（was＝前に送った名前）は、先に前の名前で合わせる（KBM2→KBM3 のとき、写真帳の KBM2 を KBM3 にする）
@@ -86,18 +111,20 @@ function rowsFor(prefix, fields, photoValues, seikaValues) {
 }
 
 /** 写真帳の今の工事と、送られた中身の違いを一覧にする。project が null なら全部「新しく入る」。 */
-export function buildLinkPlan(project, outbox, { activeGroupId = null } = {}) {
-  const sent = outbox, group = routeGroupFor(project, sent.project.route, activeGroupId), groupId = group?.id ?? null;
+export function buildLinkPlan(project, outbox, { activeGroupId = null, groupId: chosen } = {}) {
+  // groupId を渡した時はその路線へ（null は新しい路線を作る）。渡さない時は名前・表示中の路線から決める。
+  const sent = outbox, group = chosen === undefined ? routeGroupFor(project, sent.project.route, activeGroupId) : chosen === null ? null : project.groups.find(item => item.id === chosen) ?? fail('入れる先の路線が見つかりません。'), groupId = group?.id ?? null;
+  const scoped = (project?.groups || []).filter(item => item.kind === '路線').length > 1 || (chosen === null && Boolean(project?.groups.length));
   const name = { photo: project?.name ?? '', seika: sent.project.name }, route = { photo: group?.name ?? '', seika: sent.project.route };
   name.differs = Boolean(project && name.seika && !sameValue(name.photo, name.seika));
   route.differs = Boolean(group && route.seika && !sameValue(route.photo, route.seika));
-  const benchTargets = matchTargets(project, '仮BM', sent.benches, groupId, true);
+  const benchTargets = matchTargets(project, '仮BM', sent.benches, groupId, true, scoped);
   const benches = sent.benches.map((item, index) => {
     const target = benchTargets[index], newName = item.name || (item.no !== null ? `KBM${item.no}` : `KBM${index + 1}`);
     return { key: `b${index}`, sent: item, targetId: target?.id ?? null, photoName: target?.name ?? '', seikaName: newName, isNew: !target,
       nameDiffers: Boolean(target && !sameValue(target.name, newName)), renumbered: Boolean(target && item.was && sameValue(target.name, item.was)), rows: rowsFor(`b${index}`, BENCH_FIELDS, fieldsOf(target), item) };
   });
-  const controlTargets = matchTargets(project, '基準点', sent.controls.filter(item => item.name), groupId, false);
+  const controlTargets = matchTargets(project, '基準点', sent.controls.filter(item => item.name), groupId, false, scoped);
   let position = 0;
   const controls = sent.controls.map((item, index) => {
     if (!item.name) return null;
@@ -109,14 +136,14 @@ export function buildLinkPlan(project, outbox, { activeGroupId = null } = {}) {
   const matched = new Set([...benches, ...controls].map(item => item.targetId).filter(Boolean));
   for (const [items, useCase] of [[benches, '仮BM'], [controls, '基準点']]) for (const item of items) {
     if (!item.nameDiffers) continue;
-    const other = (project?.targets || []).find(t => t.useCase === useCase && !matched.has(t.id) && key(t.name) === key(item.seikaName));
+    const other = (project?.targets || []).find(t => t.useCase === useCase && !matched.has(t.id) && (!scoped || t.groupId === groupId) && key(t.name) === key(item.seikaName));
     if (other) { item.nameDiffers = false; item.nameConflict = other.name; }
   }
   const current = group?.reportSection ?? null, section = { ...sent.project.section };
   if (section.notation && !STATION_NOTATIONS.includes(section.notation)) section.notation = '';
   const sectionRows = rowsFor('s', SECTION_FIELDS, current ?? {}, section);
   const seikaNames = [...benches, ...controls].filter(item => item.renumbered && item.nameDiffers).map(item => `${item.key}:name`);
-  return { outboxId: sent.id, newProject: !project, groupId, name, route, benches, controls, seikaNames, section: { current, rows: sectionRows } };
+  return { outboxId: sent.id, newProject: !project, newRoute: Boolean(project) && !group, groupId, name, route, benches, controls, seikaNames, section: { current, rows: sectionRows } };
 }
 
 /** 一覧の違い（選べる行）の id。まとめて選ぶボタンと、選ばれていないときの基本値に使う。 */
@@ -190,11 +217,17 @@ const slotCounts = target => {
 export function buildReport(project, { appVersion = '', groupId = null, lastApplied = null, at = new Date().toISOString() } = {}) {
   const report = { protocol: 1, at, appVersion, project: null, benches: [], controls: [], lastApplied: lastApplied || null };
   if (!project) return report;
-  const group = routeGroupFor(project, '', groupId), section = group?.reportSection ?? null;
-  const inScope = target => !group || target.groupId === group.id;
-  const length = section ? constructionSection(section.start, section.end, section.excluded).length : '';
-  report.project = { id: project.id, name: project.name, route: group?.name ?? '', section: section ? { start: section.start, end: section.end, excluded: section.excluded ?? '', notation: section.notation, length } : null };
-  for (const target of project.targets.filter(inScope)) {
+  const group = routeGroupFor(project, '', groupId), routes = project.groups.filter(item => item.kind === '路線'), shown = routeReport(project, group);
+  report.project = { id: project.id, name: project.name, route: shown.route, section: shown.section };
+  Object.assign(report, { benches: shown.benches, controls: shown.controls });
+  // 路線が2本以上ある工事は全部の路線も送る（成果作成は、開いている路線と同じ名前のものを比べる）。
+  if (routes.length > 1) report.routes = routes.map(item => item === group ? shown : routeReport(project, item));
+  return report;
+}
+function routeReport(project, group) {
+  const report = { route: group?.name ?? '', section: null, benches: [], controls: [] }, section = group?.reportSection ?? null;
+  if (section) report.section = { start: section.start, end: section.end, excluded: section.excluded ?? '', notation: section.notation, length: constructionSection(section.start, section.end, section.excluded).length };
+  for (const target of project.targets.filter(item => !group || item.groupId === group.id)) {
     const fields = fieldsOf(target);
     if (target.useCase === '仮BM') report.benches.push({ name: target.name, station: fields.station ?? '', position: fields.position ?? '', height: fields.height ?? '', remarks: fields.remarks ?? '', photos: slotCounts(target) });
     else if (target.useCase === '基準点') report.controls.push({ name: target.name, x: fields.x ?? '', y: fields.y ?? '', h: fields.height ?? '', kind: fields.kind ?? '', photos: slotCounts(target) });

@@ -10,7 +10,7 @@ import { materialChoices } from './materials.js';
 import {exportPhotos} from './photo-export.js';
 import {readTSScreenshot,createTSReader,tsStationPreview} from './ts-screenshot.js';
 import {applyTSScreenshot,matchTSTarget} from './ts-screenshot-data.js';
-import {setRouteSection,describeTargetDeletion,deleteTargets,setTSCommonFields,TS_COMMON_KEYS,setTSStationNotation,setGroupApplyBoard,renameTargets} from './workflow.js';
+import {setRouteSection,describeTargetDeletion,deleteTargets,setTSCommonFields,TS_COMMON_KEYS,setTSStationNotation,setGroupApplyBoard,renameTargets,deleteEmptyGroup} from './workflow.js';
 import {relinkBoardDrafts,linkedBoard,replacePhotoBoard} from './board-link.js';
 import { openStorage } from './storage.js';
 import { exportWorkPackage, importWorkPackage, PACKAGE_LIMITS } from './package.js';
@@ -28,12 +28,13 @@ import {createSessionSaver} from './session-save.js';
 import {detailHero,detailSection,renderDateDetails,photoTimeline,photoPagination} from './ui/photo-detail.js';
 import {renderTargetPicker,renderTargetTabs,renderPhotoSlot,renderBoardPanel,renderHistoryPanel,renderCaptureProgress,renderBoardChoices,renderTargetNavigation,renderTSReading} from './ui/field-view.js';
 import {createTransferView} from './ui/transfer-view.js';
+import {renderStandbyDialog,renderStandbyRemove,renderReceiveConflicts} from './ui/standby-view.js';
 import {parsePairLink} from './transfer/link.js';
 import {renderProjectHeader,renderCapacity,renderPhotoSize,renderWorkDate,renderInitialView,renderProjectSetupFields,renderHandoff,renderFinishWork} from './ui/project-view.js';
 import {mountAppShell} from './ui/shell.js';
 import {createSeikaLink} from './seika-link.js';
-import {readOutbox,buildLinkPlan,applyLinkPlan,buildReport} from './seika-link-data.js';
-import {renderLinkPlan} from './ui/seika-link-view.js';
+import {readOutbox,buildLinkPlan,applyLinkPlan,buildReport,chooseLinkProject,chooseLinkRoute} from './seika-link-data.js';
+import {renderLinkBatch} from './ui/seika-link-view.js';
 import {renderGuide} from './ui/guide.js';
 import {createNotifications} from './ui/notifications.js';
 import {createFloatingDisclosures} from './ui/floating.js';
@@ -60,6 +61,9 @@ let project = null;
 // No project exists yet: keep the setup input in this page until explicit creation succeeds.
 let initialProjectName = '';
 let initialRouteName = '';
+let initialMoreRoutes = '';
+// 待機中の工事の一覧（写真は端末の保存に置いたまま、名前や枚数だけ）。
+let standbyRows = [];
 const selectedTargetIds = new Set();
 let originals = new Map();
 let storage = null;
@@ -125,25 +129,54 @@ function renderSeikaLink(state){
 }
 const seikaGroupId=()=>activeGroupId==='__all__'?null:activeGroupId||null;
 async function openSeikaOutbox(){
-  if(isTrialMode())throw new Error('お試し中は成果作成のデータを入れられません。本番の工事にしてから確かめてください。');
   const raw=await seikaLink.fetchOutbox();
   if(!raw)throw new Error('成果作成に送られたデータがありません。成果作成で「写真帳へ送る」を押してください。');
-  const outbox=readOutbox(raw),plan=buildLinkPlan(project,outbox,{activeGroupId:seikaGroupId()});
-  openDialog('成果作成から届いたデータ',renderLinkPlan(plan,outbox,{projectName:project?.name||''}),async data=>{
-    requireSavedNames();
-    const pick={},include={};
-    for(const [name,value] of data)if(name.startsWith('pick:'))pick[name.slice(5)]=String(value);
-    for(const item of plan.controls)include[item.key]=data.has(`inc:${item.key}`);
-    const created=!project;
-    if(created)await startNewProject(outbox.project.name||outbox.from.site||'成果作成の工事',outbox.project.route||'路線');
+  const outbox=readOutbox(raw);await refreshStandby();
+  // 入れる先：開いている工事・待機中の工事・新しい工事。工事名と路線名が合うものを初めに選ぶ（合わなければ選んでもらう）。
+  const openable=project&&!isTrialMode()?[{id:project.id,name:project.name,routes:project.groups.filter(g=>g.kind==='路線').map(g=>g.name),open:true}]:[];
+  const parked=standbyRows.filter(row=>!row.trial&&row.id!==project?.id),places=[...openable,...parked];
+  let dest=chooseLinkProject(places,outbox)?.id??(places.length?'':'new'),target=null,routes=[],plans=[];
+  const load=async()=>{
+    target=dest===project?.id?project:dest&&dest!=='new'?upgradeProject((await storage.readStandby(dest)).project):null;
+    routes=outbox.parts.map(part=>dest?chooseLinkRoute(target,part.route,dest===project?.id?seikaGroupId():null):'');
+  };
+  const body=()=>{
+    plans=outbox.parts.map((part,index)=>dest&&routes[index]?buildLinkPlan(target,part.outbox,{groupId:routes[index]==='new'?null:routes[index]}):null);
+    return renderLinkBatch({outbox,places,dest,target,routes,plans});
+  };
+  await load();
+  openDialog('成果作成から届いたデータ',body(),async data=>{
+    if(!dest)throw new Error('入れる工事を選んでください。');
+    if(routes.some(value=>!value))throw new Error('入れる路線を選んでください。');
+    const fixed=routes.filter(value=>value!=='new');if(new Set(fixed).size!==fixed.length)throw new Error('2つの路線を、写真帳の同じ路線へは入れられません。路線ごとに入れ先を分けてください。');
+    if(dest===project?.id)requireSavedNames();
+    const choices=plans.map((plan,index)=>{
+      const pick={},include={},head=`pick:${index}|`;
+      for(const [name,value] of data)if(name.startsWith(head))pick[name.slice(head.length)]=String(value);
+      for(const item of plan.controls)include[item.key]=data.has(`inc:${index}|${item.key}`);
+      return {pick,include};
+    });
+    const created=dest==='new';let moved='';
+    if(created){await startNewProject(outbox.project.name||outbox.from.site||'成果作成の工事',outbox.parts[0].route||'路線',dateToday(),{keepTrial:true});moved='新しい工事を作りました。';}
+    else if(dest!==project?.id){await switchProject(dest);moved=`待機中の「${project.name}」に切り替えました。`;}
     // 開いている間に工事が変わっていても、今の工事で比べ直してから入れる。
-    const current=buildLinkPlan(project,outbox,{activeGroupId:seikaGroupId()});
-    let result=null;
-    await mutate(next=>{result=applyLinkPlan(next,current,{pick,include});});
+    const total={created:0,renamed:0,fields:0,section:false,notNeeded:0,notes:[]};
+    await mutate(next=>{outbox.parts.forEach((part,index)=>{
+      const place=created?chooseLinkRoute(next,part.route||'路線',null):routes[index];
+      const plan=buildLinkPlan(next,part.outbox,{groupId:!place||place==='new'?null:place}),result=applyLinkPlan(next,plan,choices[index]);
+      for(const key of ['created','renamed','fields'])total[key]+=result[key];total.notNeeded+=result.notNeeded||0;total.section||=result.section;
+      total.notes.push(...result.notes.map(note=>outbox.parts.length>1?`${part.route}：${note}`:note));
+    });});
     const acked=await seikaLink.ack(outbox.id,project.id);
-    notify(`${created?'工事を開いていなかったので、成果作成の工事名・路線名で新しい工事を作りました。':''}成果作成のデータを入れました（新しい点 ${result.created}・名前の変更 ${result.renamed}・値 ${result.fields}${result.section?'・施工区間':''}${result.notNeeded?`・既知点を撮影不要で ${result.notNeeded}`:''}）。${acked?'':'成果作成へ受け取ったことを知らせられませんでした。'}`);
-    for(const note of result.notes)notify(note,true);
+    notify(`${moved}成果作成のデータを入れました（${outbox.parts.length>1?`路線 ${outbox.parts.length}本・`:''}新しい点 ${total.created}・名前の変更 ${total.renamed}・値 ${total.fields}${total.section?'・施工区間':''}${total.notNeeded?`・既知点を撮影不要で ${total.notNeeded}`:''}）。${acked?'':'成果作成へ受け取ったことを知らせられませんでした。'}`);
+    for(const note of total.notes)notify(note,true);
   },'入れる');
+  // 入れ先を変えたら、違いの一覧を作り直す。
+  $('editorForm').onchange=event=>{
+    const name=event.target.name||'';
+    if(name==='seikaDest'){const value=event.target.value;void run(async()=>{dest=value;await load();$('dialogBody').innerHTML=body();$('dialogError').hidden=true;});return;}
+    if(name.startsWith('seikaRoute')){routes[Number(name.slice(10))]=event.target.value;$('dialogBody').innerHTML=body();$('dialogError').hidden=true;}
+  };
 }
 
 function draftCounts(){return nameDrafts.size+boardDrafts.size+reportDrafts.size+(pendingPaste?1:0);}
@@ -254,10 +287,11 @@ async function persist(next, files, replace = false, nextBundleId = null, sessio
       await sessionSaver.pause();
       const session=sessionSnapshot(next,{...sessionOptions,fresh:replace,zipDirty:true});
       showProgress('端末に一時保存中…');
-      if (replace) await storage.replace(next, files, nextBundleId, session,{signal});
+      if (replace) await storage.replace(next, files, nextBundleId, session,{signal,park:sessionOptions.park?{session:sessionSnapshot(project)}:undefined});
       else await storage.save(next, files, session,{signal,rewrite:sessionOptions.rewrite});
       sessionSaver.reset();
     });
+    if(replace)await refreshStandby();
   }
 }
 
@@ -273,12 +307,17 @@ async function mutate(change, message, sessionOptions={}) {
   return result;
 }
 
-async function replaceWork(next, files, nextBundleId = null) {
-  requireSavedNames();
+// 別の工事を開く時、今の工事は待機中に残す（同じ工事を開き直す時と、お試しは残さない。お試しは keepTrial の時だけ残す）。
+function parksOnReplace(next, keepTrial = false){return Boolean(project&&storage&&project.id!==next.id&&(project.trial!==true||keepTrial));}
+async function replaceWork(next, files, nextBundleId = null, { keepTrial = false } = {}) {
+  const park = parksOnReplace(next, keepTrial);
+  // 端末の空きが減った時に、ブラウザーが勝手に消しにくくする（対応していない端末では何もしない）。
+  if(park)void globalThis.navigator?.storage?.persist?.().catch(()=>{});
+  if(!park)requireSavedNames();
   if(pendingPhoto)throw new Error('未保存の写真があります。再試行か取消をしてから切り替えてください。');
-  await persist(next, files, true, nextBundleId);
-  revokeThumbnails();
-  boardDrafts.clear();selectedTargetIds.clear();initialRouteName='';
+  await persist(next, files, true, nextBundleId, { park });
+  revokeThumbnails();nameDrafts.clear();
+  boardDrafts.clear();selectedTargetIds.clear();initialRouteName='';initialMoreRoutes='';
   reportDrafts.clear();pendingPaste=null; activeCaptureSlot = ''; onlyMissing = false;
   outputState.initialized = false; invalidateOutput();
   project = next; originals = files; bundleId = nextBundleId;initialProjectName='';
@@ -286,6 +325,62 @@ async function replaceWork(next, files, nextBundleId = null) {
   activeGroupId = '__all__';
   activeTargetId = ''; activeRecordId = ''; useCaseFilter = '';
   organizeState=createOrganizeState();disclosureState.clear();closePhotoDrawer();
+}
+
+// ── 待機中の工事：何件か入れておき、写真を動かさずに切り替える ──
+async function refreshStandby(){standbyRows=storage?await storage.listStandby():[];}
+/** 待機中の工事を開く。今の工事は、書きかけも含めて待機中に入る。 */
+async function switchProject(id){
+  if(!storage)throw new Error('一時保存を使えないため、工事を切り替えられません。');
+  if(pendingPhoto)throw new Error('未保存の写真があります。再試行か取消をしてから切り替えてください。');
+  showProgress('工事を切り替え中…');
+  await sessionSaver.pause();
+  // 開けることを確かめてから入れ替える（入れ替えの途中で失敗しても、どちらの工事も残る）。
+  const saved=await storage.readStandby(id),restored=upgradeProject(saved.project);
+  await storage.switchTo(id,project?sessionSnapshot(project):null);
+  sessionSaver.reset();revokeThumbnails();closePhotoDrawer();
+  for(const map of [nameDrafts,reportDrafts,boardDrafts])map.clear();
+  selectedTargetIds.clear();disclosureState.clear();organizeState=createOrganizeState();
+  Object.assign(outputState,{groupId:'__all__',useCase:'',selectedIds:new Set(),initialized:false});invalidateOutput();
+  mode='field';activeGroupId='__all__';activeTargetId='';activeRecordId='';useCaseFilter='';onlyMissing=false;activeCaptureSlot='';
+  pendingPaste=null;pendingCapture=null;initialProjectName='';initialRouteName='';initialMoreRoutes='';
+  project=restored;originals=saved.originals;bundleId=saved.bundleId;dirty=true;lastExportAt=null;
+  const resume=saved.session?restoreSession(saved.session):null;
+  await refreshStandby();window.scrollTo(0,0);
+  notify(`「${project.name}」に切り替えました。${draftCounts()?`下書き${draftCounts()}件も戻しました。`:''}${resume?.issues.length?' 一部を戻せませんでした：'+resume.issues.join(' '):''}`,Boolean(resume?.issues.length));
+}
+function openRow(){
+  const counts=summarize(project);
+  return {name:project.name,trial:isTrialMode(),workDate:project.workDate?.value||'',routes:project.groups.filter(g=>g.kind==='路線').map(g=>g.name),photos:project.photos.length,bytes:project.photos.reduce((sum,photo)=>sum+photo.size,0),slots:counts.total-counts.unnecessary,taken:counts.taken,zipDirty:dirty,lastExportAt:lastExportAt?.toISOString()||null,drafts:draftCounts()};
+}
+async function standbyDialog(){
+  await refreshStandby();
+  openDialog('工事を切り替える',renderStandbyDialog({open:project?openRow():null,rows:standbyRows}),async()=>{},'閉じる');
+  $('cancelDialog').hidden=true;
+}
+async function saveStandbyPackage(id){
+  const saved=await storage.readStandby(id),result=await cancellable(signal=>exportWorkPackage(upgradeProject(saved.project),saved.originals,{onProgress:showProgress,signal}));
+  download(result.blob,result.filename);await storage.markStandbyExported(id,new Date().toISOString());await refreshStandby();
+  notify(`「${saved.project.name}」の作業ZIPをダウンロードしました。保存先を確認してください。`);
+}
+function removeStandbyDialog(id){
+  const row=standbyRows.find(item=>item.id===id);if(!row)throw new Error('待機中の工事が見つかりません。');
+  const handed=handedKeys.has(`${row.id}:${row.updatedAt}`)&&!row.drafts;
+  openDialog('待機中の工事を消す',renderStandbyRemove(row,{handed}),async data=>{
+    if(data.get('confirmed')!=='on')throw new Error('確認のチェックを入れてください。');
+    await storage.removeStandby(id);await refreshStandby();notify(`待機中の「${row.name}」を消しました。`);
+  },'この工事を消す');
+  if($('standbyBackup'))$('standbyBackup').onclick=()=>run(()=>saveStandbyPackage(id));
+}
+/** 一覧のボタン（小窓と最初の画面で共通）。扱ったら true。 */
+function handleStandbyButton(target){
+  const {standbyOpen,standbyZip,standbyRemove,standbyNew,standbyZipOpen}=target.dataset;
+  if(standbyOpen){void run(()=>switchProject(standbyOpen)).then(ok=>{if(ok&&$('editorDialog').open)$('editorDialog').close();});return true;}
+  if(standbyZip){const inDialog=$('editorDialog').open;void run(async()=>{await saveStandbyPackage(standbyZip);if(inDialog)await standbyDialog();});return true;}
+  if(standbyRemove){removeStandbyDialog(standbyRemove);return true;}
+  if(standbyNew){if(project)newProjectDialog();else{$('editorDialog').close();newProjectDialog();}return true;}
+  if(standbyZipOpen){$('editorDialog').close();$('packageInput').value='';$('packageInput').click();return true;}
+  return false;
 }
 
 function selection() {
@@ -434,14 +529,17 @@ function openDialog(title, body, submit, label = '保存') {
   $('editorForm').onchange = null;
   $('editorForm').oninput = null;
   modalSubmit = submit;
+  if($('cancelDialog'))$('cancelDialog').hidden=false;
   if(!$('editorDialog').open)$('editorDialog').showModal();
 }
 
-async function startNewProject(name,routeName,workDate=dateToday()) {
+async function startNewProject(name,routeName,workDate=dateToday(),{moreRoutes='',keepTrial=false}={}) {
   if(!String(routeName||'').trim())throw new Error('路線名を入力してください。');
   const next=createProject(name),route=addGroup(next,{kind:'路線',name:routeName});setProjectWorkDate(next,workDate,dateToday());
-  await replaceWork(next, new Map());mode='field';activeGroupId=route.id;initialRouteName='';selectedTargetIds.clear();
-  notify('工事と路線を作成しました。「追加」から記録対象を登録してください。');
+  for(const value of parseNameList(moreRoutes))addGroup(next,{kind:'路線',name:value});
+  const parked=parksOnReplace(next,keepTrial)?project.name:'';
+  await replaceWork(next, new Map(), null, {keepTrial});mode='field';activeGroupId=route.id;initialRouteName='';selectedTargetIds.clear();
+  notify(`${parked?`「${parked}」は待機中に入れました。`:''}工事と路線${next.groups.length>1?`${next.groups.length}本`:''}を作成しました。「追加」から記録対象を登録してください。`);
 }
 // お試し：工事名・路線名・作業日を決めずに始め、作業ZIPの保存も求めない。あとで本番の工事にできる。
 const TRIAL_ROUTE='お試し路線';
@@ -516,17 +614,19 @@ function newProjectDialog() {
     $('initialProjectName')?.focus();return;
   }
   // 作業ZIPに保存していない変更があれば、今の工事が消えることを知らせ、確認のチェックがないと始めない（お試しは保存不要）。
-  const unsaved=dirty&&!isTrialMode();
-  openDialog('新しい工事を始める', `<div class="dialog-fields">${renderProjectSetupFields()}</div>${isTrialMode()?'<p class="dialog-note">お試しの内容はこの端末から消えます。残したい場合は、先に「本番の工事にする」を使ってください。</p>':unsaved?`<div class="dialog-note unsaved-warning" role="alert"><strong>今の工事に、作業ZIPに保存していない変更があります。</strong><br>新しい工事を始めると、今の工事はこの端末から消えます。先に画面上部の「↓ 作業ZIPを保存」で保存してください。</div><label class="checkbox"><input type="checkbox" name="unsavedConfirm" required><span>作業ZIPを保存した（または今の工事は不要）ことを確認しました</span></label>`:'<p class="dialog-note">今の工事から切り替えます。今の工事はこの端末から消えるため、必要なら先に作業ZIPを保存してください。</p>'}`, data => {
+  const unsaved=dirty&&!isTrialMode()&&!storage;
+  const parkNote=`<p class="dialog-note">今の工事「${esc(project.name)}」は、写真も書きかけもそのまま<strong>待機中</strong>に入ります。「工事を切り替える」でいつでも戻れます。</p>`;
+  openDialog('新しい工事を始める', `<div class="dialog-fields">${renderProjectSetupFields()}</div>${isTrialMode()?`<p class="dialog-note">お試しの内容はこの端末から消えます。残したい場合は、先に「本番の工事にする」を使ってください。</p>${storage?checkbox('お試しも消さずに待機中へ入れる',{name:'keepTrial'}):''}`:storage?parkNote:unsaved?`<div class="dialog-note unsaved-warning" role="alert"><strong>今の工事に、作業ZIPに保存していない変更があります。</strong><br>新しい工事を始めると、今の工事はこの端末から消えます。先に画面上部の「↓ 作業ZIPを保存」で保存してください。</div><label class="checkbox"><input type="checkbox" name="unsavedConfirm" required><span>作業ZIPを保存した（または今の工事は不要）ことを確認しました</span></label>`:'<p class="dialog-note">今の工事から切り替えます。今の工事はこの端末から消えるため、必要なら先に作業ZIPを保存してください。</p>'}`, data => {
     if(unsaved&&data.get('unsavedConfirm')!=='on')throw new Error('作業ZIPの保存を確認してから始めてください。');
-    return startNewProject(data.get('name'),data.get('routeName'),data.get('workDate'));
+    return startNewProject(data.get('name'),data.get('routeName'),data.get('workDate'),{moreRoutes:data.get('moreRoutes'),keepTrial:data.get('keepTrial')==='on'});
   }, '工事を始める');
 }
 
 function newGroupDialog() {
-  openDialog('路線を追加', `<div class="dialog-fields">${field('路線名', 'name')}</div>`, async data => {
-    const group = await mutate(next => addGroup(next, {kind:'路線',name:data.get('name')}), '路線を追加しました。');
-    activeGroupId = group.id; activeTargetId = ''; activeRecordId = ''; useCaseFilter = '';
+  openDialog('路線を追加', `<div class="dialog-fields">${textareaField('路線名（1行に1本。何本でもまとめて足せます）',{name:'name',value:'',max:null,rows:3})}</div><p class="hint">路線ごとに記録対象・調書・写真帳を分けられます。</p>`, async data => {
+    const names=parseNameList(data.get('name'));if(!names.length)throw new Error('路線名を入力してください。');
+    const added = await mutate(next => names.map(name=>addGroup(next, {kind:'路線',name})), `路線を${names.length>1?`${names.length}本`:''}追加しました。`);
+    activeGroupId = added[0].id; activeTargetId = ''; activeRecordId = ''; useCaseFilter = '';
   }, '路線を追加');
 }
 
@@ -537,6 +637,11 @@ function renameProjectDialog() {
 function renameGroupDialog(id) {
   const group=project.groups.find(g=>g.id===id);
   openDialog('路線名を訂正',`<p class="hint">${esc(group.kind)}</p><div class="dialog-fields">${field('路線名','name',group.name)}</div><p class="hint">採用写真と次回用黒板の路線名も更新します。原本は変わりません。</p>`,data=>mutate(next=>renameGroup(next,id,data.get('name')),'路線名を訂正しました。'));
+  // 間違えて足した路線だけ消せる（記録対象がある路線は消さない）。
+  if(project.groups.length>1&&!project.targets.some(target=>target.groupId===id)){
+    $('dialogBody').insertAdjacentHTML('beforeend',actions(button('この路線を消す（記録対象がありません）',{id:'deleteEmptyGroup',variant:'danger'})));
+    $('deleteEmptyGroup').onclick=()=>void run(async()=>{await mutate(next=>deleteEmptyGroup(next,id),`路線「${group.name}」を消しました。`);activeGroupId='__all__';if(outputState.groupId===id){outputState.groupId='__all__';outputState.initialized=false;}}).then(ok=>{if(ok)$('editorDialog').close();});
+  }
 }
 
 function editTargetDialog(id) {
@@ -777,7 +882,11 @@ function invalidateOutput(){
 }
 function selectedOutputIds(){const allowed=new Set(scopedRecords(project,outputState.groupId,outputState.useCase).map(c=>c.record.id));return [...outputState.selectedIds].filter(id=>allowed.has(id));}
 function resetOutputSelection(){outputState.selectedIds=new Set(scopedRecords(project,outputState.groupId,outputState.useCase).map(c=>c.record.id));outputState.initialized=true;invalidateOutput();}
-function enterMode(nextMode){mode=nextMode;if(mode==='output'&&!outputState.initialized)resetOutputSelection();render();}
+function enterMode(nextMode){
+  mode=nextMode;
+  // 路線が2本以上の時は、見ていた路線をそのまま出力の範囲にする。
+  if(mode==='output'&&project.groups.length>1&&outputState.groupId!==activeGroupId){outputState.groupId=activeGroupId;resetOutputSelection();}
+  if(mode==='output'&&!outputState.initialized)resetOutputSelection();render();}
 
 // プレビューを作れない理由（編集中の管理名・未確定の貼り付け・収まらない/未入力の黒板・入力できない調書の値）を集める。
 function outputBlockers(){
@@ -952,10 +1061,10 @@ function finishWorkDialog(){
   if(isTrialMode()){endTrialDialog();return;}
   if(pendingPhoto)throw new Error('未保存の写真があります。再試行か取消をしてから終了してください。');
   // 「スマホとつなぐ」で送り、相手が開いた後に何も直していなければ、ZIPの保存は求めない。
-  const handed=Boolean(handedKey)&&handedKey===seikaKey()&&!draftCounts();let requested=handed;
-  openDialog('作業を終了',`<p class="dialog-note">${esc(project.name)}（対象${project.targets.length}件・原本${project.photos.length}枚）をこの端末から消去します。${handed?'この工事は「スマホとつなぐ」で送り、相手の端末で開いたことを確認済みです。相手の画面で写真の枚数を確かめてから消去してください。':'先に作業ZIPを保存し、保存先を確認してください。'}</p><div class="dialog-fields">${actions(button('作業ZIPを保存',{id:'finishBackup'}))}${checkbox(handed?'相手の端末に工事があることを確認しました':'作業ZIPを保存したことを確認しました',{name:'confirmed',required:true})}</div>`,async()=>{
+  const handed=handedKeys.has(seikaKey())&&!draftCounts();let requested=handed;
+  openDialog('作業を終了',`<p class="dialog-note">${esc(project.name)}（対象${project.targets.length}件・原本${project.photos.length}枚）をこの端末から消去します。${standbyRows.length?'待機中の工事は消えません。':''}${handed?'この工事は「スマホとつなぐ」で送り、相手の端末で開いたことを確認済みです。相手の画面で写真の枚数を確かめてから消去してください。':'先に作業ZIPを保存し、保存先を確認してください。'}</p><div class="dialog-fields">${actions(button('作業ZIPを保存',{id:'finishBackup'}))}${checkbox(handed?'相手の端末に工事があることを確認しました':'作業ZIPを保存したことを確認しました',{name:'confirmed',required:true})}</div>`,async()=>{
     if(!requested)throw new Error('先に「作業ZIPを保存」を押してください。');
-    await clearWork('作業を終了しました。保存したZIPから再開できます。');
+    await clearWork(`作業を終了しました。保存したZIPから再開できます。${standbyRows.length?`待機中の工事が${standbyRows.length}件あります。`:''}`);
   },'消去して終了');
   $('finishBackup').onclick=()=>run(async()=>{await savePackage();requested=true;});
 }
@@ -1003,7 +1112,7 @@ function updateNameListHint(){
 function addTargetsDialog() {
   if(!project.groups.length){newGroupDialog();return;}
   const initial = useCaseFilter || '基準点';
-  const groupId = project.groups.some(g=>g.id===activeGroupId)?activeGroupId:project.groups[0].id;
+  const groupId = project.groups.some(g=>g.id===activeGroupId)?activeGroupId:project.groups.length===1?project.groups[0].id:'';
   openDialog('記録対象を追加', `<div class="dialog-fields">${selectField('用途',options(visibleUseCases(),initial),{name:'useCase'})}<div id="targetRegistration" class="dialog-fields">${targetRegistrationFields(initial,groupId)}</div></div>`, async data => {
     if(!data.get('groupId'))throw new Error('路線を選択してください。');
     const listed=isTrial(data.get('useCase'))?[]:parseNameList(data.get('nameList'));
@@ -1016,7 +1125,7 @@ function addTargetsDialog() {
       notify(`${targets.length}件の記録対象を追加しました。`);
     },'登録する');
   }, '内容を確認');
-  let savedName = ''; let savedPrefix;let savedTemplate;
+  let savedName = ''; let savedPrefix;let savedTemplate;let shownGroup=groupId;
   $('editorForm').onchange = event => {
     const form = $('editorForm');
     if (!['useCase','count','category','groupId'].includes(event.target.name)){updateNameListHint();drawRegistrationPreview();return;}
@@ -1029,7 +1138,10 @@ function addTargetsDialog() {
       if (form.elements.namedItem('name')) savedName = form.elements.name.value;
       if (form.elements.namedItem('prefix')) savedPrefix = form.elements.prefix.value;
       savedTemplate=form.elements.initialTemplate.value;
+      // 路線を変えた時、名前が自動の候補のままなら、その路線の次の番号にする。
+      if(event.target.name==='groupId'&&savedName===suggestedName(form.elements.useCase.value,shownGroup))savedName='';
     }
+    shownGroup=selectedGroup;
     $('targetRegistration').innerHTML = targetRegistrationFields(form.elements.useCase.value, selectedGroup, count, savedName, category, savedPrefix,savedTemplate,savedMaterial,savedNameList);
     updateNameListHint();drawRegistrationPreview();
   };
@@ -1091,18 +1203,65 @@ function editPhotoDialog(id) {
 function showImportReview(data, onReplaced = null) {
   const same = bundleId === data.bundleId; const counts = summarize(data.project);
   const uses = [...new Set(data.project.targets.map(item => item.useCase))].join('・');
-  // 今の工事にZIPへ保存していない変更がある時は、消えることを確かめてもらう。同じ工事で今のほうが新しい時も知らせる。
-  const losing = Boolean(project) && !isTrialMode() && (dirty || draftCounts() > 0);
-  const newer = Boolean(project) && project.id === data.project.id && Date.parse(project.updatedAt) > Date.parse(data.project.updatedAt);
-  openDialog('読み込む作業の確認', `<div class="dialog-fields">${panelHeading(data.project.name,{eyebrow:'WORK PACKAGE',level:3})}<p>${data.project.targets.length}記録対象・${counts.records}記録・原本${data.project.photos.length}枚<br>用途：${esc(uses || '未登録')}<br>${data.project.groups.length ? `路線${data.project.groups.length}件` : '路線なし'}</p><p class="dialog-note">${same ? '前回と同じZIPです。' : ''}${project ? (isTrialMode()?'今のお試しの内容は消えます。':'今の作業から切り替えます。先に作業ZIPを保存してください。') : '検証が完了しました。'} 写真の自動追加や統合はしません。</p>${newer?`<p class="dialog-note import-newer"><strong>今開いている同じ工事のほうが新しいです。</strong><br>今：原本${project.photos.length}枚・${esc(timestampLabel(project.updatedAt))}<br>これから開く方：原本${data.project.photos.length}枚・${esc(timestampLabel(data.project.updatedAt))}</p>`:''}${losing?checkbox(`今の工事「${project.name}」（原本${project.photos.length}枚）の、作業ZIPに保存していない変更が消えることを確認しました`,{name:'replaceConfirmed',required:true}):''}${checkbox('お試しとして開く（作業ZIPを保存せずに削除できる）',{name:'asTrial',checked:isTrialMode(),description:'中身を確認するだけの時に使います。「お試しを削除して最初に戻る」でダウンロードせずに消せます。残す時は「本番の工事にする」を押します。'})}</div>`, async form => {
+  // 同じ工事がこの端末にある時だけ、どちらかが消える。別の工事なら、今の工事は待機中に残す。
+  const sameOpen = Boolean(project) && project.id === data.project.id, parked = standbyRows.find(row => row.id === data.project.id);
+  const losing = Boolean(project) && !isTrialMode() && (sameOpen || !storage) && (dirty || draftCounts() > 0);
+  const existing = sameOpen ? {place:'今開いている',photos:project.photos.length,updatedAt:project.updatedAt} : parked ? {place:'待機中の',photos:parked.photos,updatedAt:parked.updatedAt} : null;
+  const newer = Boolean(existing) && Date.parse(existing.updatedAt) > Date.parse(data.project.updatedAt);
+  const other = Boolean(project) && !sameOpen, keeps = other && Boolean(storage) && !isTrialMode();
+  openDialog('読み込む作業の確認', `<div class="dialog-fields">${panelHeading(data.project.name,{eyebrow:'WORK PACKAGE',level:3})}<p>${data.project.targets.length}記録対象・${counts.records}記録・原本${data.project.photos.length}枚<br>用途：${esc(uses || '未登録')}<br>${data.project.groups.length ? `路線${data.project.groups.length}件：${esc(data.project.groups.map(group=>group.name).join('・'))}` : '路線なし'}</p><p class="dialog-note">${same ? '前回と同じZIPです。' : ''}${!project ? '検証が完了しました。' : keeps ? `今の工事「${esc(project.name)}」は、写真も書きかけもそのまま待機中に残ります。` : isTrialMode()&&!sameOpen ? '今のお試しの内容は消えます。' : '今の作業から切り替えます。先に作業ZIPを保存してください。'} 写真の自動追加や統合はしません。</p>${existing&&(newer||parked)?`<p class="dialog-note import-newer"><strong>${newer?`${existing.place}同じ工事のほうが新しいです。`:`同じ工事が待機中にあります。開くと、待機中の方は消えて置き換わります。`}</strong><br>${existing.place==='待機中の'?'待機中':'今'}：原本${existing.photos}枚・${esc(timestampLabel(existing.updatedAt))}<br>これから開く方：原本${data.project.photos.length}枚・${esc(timestampLabel(data.project.updatedAt))}</p>`:''}${losing?checkbox(`今の工事「${project.name}」（原本${project.photos.length}枚）の、作業ZIPに保存していない変更が消えることを確認しました`,{name:'replaceConfirmed',required:true}):''}${parked?checkbox('待機中にある同じ工事が、これから開く方に置き換わることを確認しました',{name:'parkedConfirmed',required:true}):''}${keeps?selectField('入れ方',optionItems([['open','この工事を開く（今の工事は待機中へ）'],['standby','待機中に入れるだけ（今の工事を続ける）']],'open'),{name:'placeMode'}):''}${checkbox('お試しとして開く（作業ZIPを保存せずに削除できる）',{name:'asTrial',checked:isTrialMode(),description:'中身を確認するだけの時に使います。「お試しを削除して最初に戻る」でダウンロードせずに消せます。残す時は「本番の工事にする」を押します。'})}</div>`, async form => {
     // お試しとして開いた工事は、作業ZIPの保存を求めずに削除できる（本番の工事にすることもできる）。
-    const asTrial=form.get('asTrial')==='on';
+    const asTrial=form.get('asTrial')==='on',opened=form.get('placeMode')!=='standby';
     if(asTrial)data.project.trial=true;else delete data.project.trial;
-    await replaceWork(data.project, data.originals, data.bundleId||null); mode = 'field';
-    if(asTrial)dirty=false;
-    onReplaced?.(asTrial);
-    notify(asTrial?`作業ZIPをお試しとして開きました（原本${data.project.photos.length}枚）。確認が終わったら「お試しを削除して最初に戻る」で消せます。`:`作業ZIPを開きました（原本${data.project.photos.length}枚）。`);
+    if(opened){await replaceWork(data.project, data.originals, data.bundleId||null); mode = 'field';
+    if(asTrial)dirty=false;}
+    else await placeStandby(data,{replace:Boolean(parked),zipDirty:Boolean(onReplaced)});
+    onReplaced?.(asTrial,opened);
+    notify(!opened?`「${data.project.name}」を待機中に入れました（原本${data.project.photos.length}枚）。`:asTrial?`作業ZIPをお試しとして開きました（原本${data.project.photos.length}枚）。確認が終わったら「お試しを削除して最初に戻る」で消せます。`:`作業ZIPを開きました（原本${data.project.photos.length}枚）。`);
   }, '開く');
+}
+/** 読み込んだ工事を、開かずに待機中へ入れる。 */
+async function placeStandby(data,{replace=false,zipDirty=true}={}){
+  const session=createSession(data.project);session.view.zipDirty=zipDirty;
+  await cancellable(signal=>storage.addStandby(data.project,data.originals,data.bundleId||null,session,{signal,replace}));await refreshStandby();
+}
+/** 何件かの作業ZIPをまとめて入れる。無い工事は待機中へ、同じ工事があるものだけ工事ごとに選ぶ。items: [{file, received}] */
+async function receiveMany(items){
+  if(!storage)throw new Error('一時保存を使えないため、まとめて入れられません。1件ずつ開いてください。');
+  const read=file=>cancellable(signal=>importWorkPackage(file,{onProgress:showProgress,validateImage,signal}));
+  const done=(item,placed)=>{if(item.received)placed?transferView.opened(item.received):transferView.keep(item.received);};
+  const added=[],already=[],conflicts=[],failed=[];await refreshStandby();
+  for(const [index,item] of items.entries()){
+    showProgress(`工事を確認中…（${index+1} / ${items.length}）`);
+    try{
+      const data=await read(item.file),id=data.project.id,open=project?.id===id,parked=standbyRows.find(row=>row.id===id),incoming={photos:data.project.photos.length,updatedAt:data.project.updatedAt};
+      if(open||parked){
+        const existing=open?{photos:project.photos.length,updatedAt:project.updatedAt}:{photos:parked.photos,updatedAt:parked.updatedAt};
+        // まったく同じ中身なら、聞かずに済ませる。
+        if(existing.updatedAt===incoming.updatedAt&&existing.photos===incoming.photos&&!(open?draftCounts():parked.drafts)){already.push(data.project.name);done(item,true);continue;}
+        existing.newer=Date.parse(existing.updatedAt)>Date.parse(incoming.updatedAt);incoming.newer=Date.parse(incoming.updatedAt)>Date.parse(existing.updatedAt);
+        conflicts.push({item,id,name:data.project.name,open,existing,incoming});continue;
+      }
+      delete data.project.trial;await placeStandby(data,{zipDirty:Boolean(item.received)});added.push(data.project.name);done(item,true);
+    }catch(error){if(error.name==='AbortError')throw error;failed.push(`${item.file.name}：${error.message}`);}
+  }
+  if(added.length)notify(`${added.length}件の工事を待機中に入れました（${added.join('・')}）。「工事を切り替える」で開けます。`);
+  if(already.length)notify(`${already.join('・')} は、同じ中身がもう入っています。`);
+  for(const message of failed)notify(message,true);
+  if(!conflicts.length){if(project&&added.length&&!failed.length)await standbyDialog();return;}
+  openDialog('同じ工事があります',renderReceiveConflicts(conflicts),async data=>{
+    const chosen=conflicts.map((_,index)=>String(data.get(`receive${index}`)||''));if(chosen.some(value=>!value))throw new Error('工事ごとに、使う方を選んでください。');
+    let replaced=0,kept=0;
+    for(const [index,conflict] of conflicts.entries()){
+      if(conflict.finished)continue;
+      if(chosen[index]==='keep'){done(conflict.item,false);conflict.finished=true;kept++;continue;}
+      const next=await read(conflict.item.file);delete next.project.trial;
+      if(project?.id===conflict.id){nameDrafts.clear();await replaceWork(next.project,next.originals,next.bundleId||null);mode='field';if(conflict.item.received)dirty=true;}
+      else await placeStandby(next,{replace:true,zipDirty:Boolean(conflict.item.received)});
+      done(conflict.item,true);conflict.finished=true;replaced++;
+    }
+    notify(`${replaced?`${replaced}件を受け取った方に置き換えました。`:''}${kept?`${kept}件は今ある方を残しました。`:''}`);
+  },'決定');
 }
 
 function download(blob, filename) {
@@ -1124,17 +1283,24 @@ async function makePackage() {
 
 // ── スマホとつなぐ：工事を端末から端末へ直接送る。受け取った側は必ず「読み込む作業の確認」を通す ──
 // 送った工事を相手が開き、その後この端末で直していない時だけ、ZIPを保存しなくても作業を終了できる。
-const sentKeys=new Map();let handedKey='';
+const sentKeys=new Map(),handedKeys=new Set();
+const sendCounts=({slots,taken})=>({slots,taken});
 const transferView=createTransferView({
-  getProject:()=>project?{name:project.name,photos:project.photos.length,size:bytesLabel(project.photos.reduce((sum,photo)=>sum+photo.size,0)),trial:isTrialMode()}:null,
-  build:async()=>{
+  getProjects:()=>[...(project?[{id:project.id,open:true,name:project.name,routes:project.groups.filter(g=>g.kind==='路線').length,photos:project.photos.length,size:bytesLabel(project.photos.reduce((sum,photo)=>sum+photo.size,0)),trial:isTrialMode(),drafts:0,...sendCounts(openRow()),targets:project.targets.length,handed:handedKeys.has(seikaKey())}]:[]),
+    ...standbyRows.filter(row=>row.id!==project?.id).map(row=>({id:row.id,open:false,name:row.name,routes:row.routes.length,photos:row.photos,size:bytesLabel(row.bytes),trial:row.trial,drafts:row.drafts,...sendCounts(row),targets:row.targets,handed:handedKeys.has(`${row.id}:${row.updatedAt}`)}))],
+  build:async id=>{
     if(busy)throw new Error('ほかの処理が終わってから送ってください。');
-    if(pendingPhoto)throw new Error('未保存の写真があります。再試行か取消をしてから送ってください。');
-    let made=null;await run(async()=>{if(project)made=await makePackage();});if(!made)return null;
-    const key=seikaKey();return {...made,onSent:id=>sentKeys.set(id,key)};
+    if(id===project?.id){
+      if(pendingPhoto)throw new Error('未保存の写真があります。再試行か取消をしてから送ってください。');
+      let made=null;await run(async()=>{if(project)made=await makePackage();});if(!made)return null;
+      const key=seikaKey();return {...made,onSent:job=>sentKeys.set(job,key)};
+    }
+    let made=null;await run(async()=>{const saved=await storage.readStandby(id),next=upgradeProject(saved.project);made={...await cancellable(signal=>exportWorkPackage(next,saved.originals,{onProgress:showProgress,signal})),key:`${saved.project.id}:${saved.project.updatedAt}`};});
+    return made&&{...made,onSent:job=>sentKeys.set(job,made.key)};
   },
-  openReceived:(file,id)=>run(async()=>{showProgress('受け取った工事を確認中…');const data=await cancellable(signal=>importWorkPackage(file,{onProgress:showProgress,validateImage,signal}));transferView.hide();showImportReview(data,asTrial=>{if(!asTrial)dirty=true;if(asTrial||!storage)transferView.keep(id);else transferView.opened(id);});}),
-  saveFile:download,notify,isBusy:()=>busy,onOpened:id=>{handedKey=sentKeys.get(id)||'';},
+  openReceived:(file,id)=>run(async()=>{showProgress('受け取った工事を確認中…');await refreshStandby();const data=await cancellable(signal=>importWorkPackage(file,{onProgress:showProgress,validateImage,signal}));transferView.hide();showImportReview(data,(asTrial,opened)=>{if(!asTrial&&opened)dirty=true;if(asTrial||!storage)transferView.keep(id);else transferView.opened(id);});}),
+  openMany:files=>run(async()=>{transferView.hide();await receiveMany(files.map(([id,file])=>({file,received:id})));}),
+  saveFile:download,notify,isBusy:()=>busy,onOpened:id=>{if(sentKeys.has(id))handedKeys.add(sentKeys.get(id));},
 });
 $('transferStatus').onclick=()=>transferView.show();
 $('openTransfer').onclick=()=>{$('workMenu').open=false;transferView.show();};
@@ -1283,11 +1449,11 @@ async function retryPendingPhoto(){
   if(portrait&&pendingPhoto)portraitWarningDialog();
 }
 
-function emptyView(){return renderInitialView({name:initialProjectName,routeName:initialRouteName,maxPhotos:LIMITS.photos,limitLabel:formatBytes(LIMITS.totalBytes)});}
+function emptyView(){return renderInitialView({name:initialProjectName,routeName:initialRouteName,moreRoutes:initialMoreRoutes,standby:standbyRows,maxPhotos:LIMITS.photos,limitLabel:formatBytes(LIMITS.totalBytes)});}
 function projectHeader(){
-  const groups=[['__all__','全路線'],...(project.targets.some(t=>!t.groupId)?[['','路線未設定（旧データ）']]:[]),...project.groups.map(g=>[g.id,g.name])].map(([id,label])=>({id,label,count:project.targets.filter(t=>id==='__all__'||t.groupId===(id||null)).length}));
+  const groups=[['__all__','全路線'],...(project.targets.some(t=>!t.groupId)?[['','路線未設定（旧データ）']]:[]),...project.groups.map(g=>[g.id,g.name])].map(([id,label])=>{const targets=project.targets.filter(t=>id==='__all__'||t.groupId===(id||null));return {id,label,count:targets.length,rest:project.groups.length>1?targets.filter(t=>!fieldDone(t)).length:undefined};});
   const models=project.targets.filter(t=>activeGroupId==='__all__'||t.groupId===(activeGroupId||null)).map(t=>{const slots=t.records.flatMap(r=>r.slots);return {id:t.id,useCase:t.useCase,taken:slots.filter(s=>s.status==='taken').length,required:slots.filter(s=>s.status!=='unnecessary').length,complete:slots.length>0&&slots.every(s=>['taken','unnecessary'].includes(s.status))};});
-  return renderProjectHeader({name:project.name,trial:isTrialMode(),storageAvailable:Boolean(storage),zipDirty:dirty,mode,groups,activeGroupId,progressHTML:mode==='field'?renderTargetTabs(models,activeTargetId,useCaseFilter)+renderCaptureProgress(activeGroupId==='__all__'?summarize(project):summarize(project,activeGroupId||null)):''});
+  return renderProjectHeader({name:project.name,trial:isTrialMode(),storageAvailable:Boolean(storage),zipDirty:dirty,mode,groups,activeGroupId,standbyCount:standbyRows.length,progressHTML:mode==='field'?renderTargetTabs(models,activeTargetId,useCaseFilter)+renderCaptureProgress(activeGroupId==='__all__'?summarize(project):summarize(project,activeGroupId||null)):''});
 }
 // 現場での撮影が済んだか（TS出来形のスマホスクリーンショットは現地では関係ないので数えない）。
 function fieldDone(target){const slots=target.records.flatMap(r=>r.slots).filter(slot=>slot.name!=='スマホスクリーンショット');return slots.length>0&&slots.every(slot=>['taken','unnecessary'].includes(slot.status));}
@@ -1467,6 +1633,8 @@ $('cancelOperation').onclick=()=>{if(activeOperation){activeOperation.abort();$(
 $('closeDialog').onclick = $('cancelDialog').onclick = () => $('editorDialog').close();
 $('seikaLinkNotice').onclick = () => run(openSeikaOutbox);
 $('dialogBody').addEventListener('click', event => {
+  const standby = event.target.closest('button');
+  if (standby && !busy) { try { if (handleStandbyButton(standby)) return; } catch (error) { notify(error.message, true); return; } }
   const all = event.target.closest('[data-seika-all]'), skip = event.target.closest('[data-seika-dismiss]');
   if (all) { $('dialogBody').querySelectorAll(`input[type="radio"][name^="pick:"][value="${all.dataset.seikaAll}"]`).forEach(input => { input.checked = true; }); modalEdited = true; }
   if (skip && !busy) { seikaLink.dismiss(skip.dataset.seikaDismiss); $('editorDialog').close(); notify('今回のデータは入れませんでした。成果作成でもう一度送ると、また知らせます。'); }
@@ -1482,12 +1650,14 @@ $('editorForm').onsubmit = async event => {
 $('cameraInput').onchange = receivePhoto;
 $('photoInput').onchange = receivePhoto;
 $('packageInput').onchange = event => {
-  const file = event.target.files?.[0];
-  if (file) run(async () => { showProgress('作業ZIPを確認中…'); showImportReview(await cancellable(signal=>importWorkPackage(file, { onProgress: showProgress, validateImage,signal }))); });
+  const chosen = [...(event.target.files ?? [])], file = chosen[0];
+  if (chosen.length > 1) { void run(() => receiveMany(chosen.map(item => ({ file: item, received: '' })))); return; }
+  if (file) run(async () => { showProgress('作業ZIPを確認中…'); await refreshStandby(); showImportReview(await cancellable(signal=>importWorkPackage(file, { onProgress: showProgress, validateImage,signal }))); });
 };
 $('app').addEventListener('input', event => {
   if(event.target.id==='initialProjectName'){initialProjectName=event.target.value;return;}
   if(!project&&event.target.name==='routeName'){initialRouteName=event.target.value;return;}
+  if(!project&&event.target.name==='moreRoutes'){initialMoreRoutes=event.target.value;return;}
   if(event.target.dataset.nameDraft){nameDrafts.set(event.target.dataset.nameDraft,event.target.value);dirty=true;invalidateOutput();return;}
   if(event.target.dataset.organizeFilter==='query'){organizeState.query=event.target.value;organizeState.selectedIds.clear();if(!event.isComposing)render();return;}
   if(event.target.dataset.reportKey){
@@ -1519,7 +1689,8 @@ $('app').addEventListener('submit', event => {
     const name=event.target.elements.name.value;initialProjectName=name;
     const routeName=event.target.elements.routeName.value;initialRouteName=routeName;
     const workDate=event.target.elements.workDate?.value;
-    return run(()=>startNewProject(name,routeName,workDate)).then(success=>{if(!success&&!project)$('initialProjectName')?.focus({preventScroll:true});});
+    const moreRoutes=event.target.elements.moreRoutes?.value||'';initialMoreRoutes=moreRoutes;
+    return run(()=>startNewProject(name,routeName,workDate,{moreRoutes})).then(success=>{if(!success&&!project)$('initialProjectName')?.focus({preventScroll:true});});
   }
   if(event.target.dataset.inlineTarget){
     event.preventDefault();const id=event.target.dataset.inlineTarget,value=event.target.elements.name.value;
@@ -1555,7 +1726,7 @@ $('app').addEventListener('change', event => {
   if(event.target.id==='applyBoardAll'){applyBoardAll=event.target.checked;const apply=$('boardForm')?.elements.applyBoard?.checked;if(applyBoardAll&&apply!==undefined)void run(()=>applyBoardToGroup(apply));else render();return;}
   if (event.target.id === 'groupSelect') { activeGroupId = event.target.value; activeTargetId = ''; activeRecordId = '';activeCaptureSlot=''; useCaseFilter = ''; render(); }
   if(event.target.id==='onlyMissing'){onlyMissing=event.target.checked;render();}
-  if(event.target.id==='outputGroup'){outputState.groupId=event.target.value;resetOutputSelection();render();}
+  if(event.target.id==='outputGroup'){outputState.groupId=event.target.value;if(project.groups.length>1)activeGroupId=event.target.value;resetOutputSelection();render();}
   if(event.target.id==='outputUse'){outputState.useCase=event.target.value;resetOutputSelection();render();}
   if(event.target.dataset.outputRecord){if(event.target.checked)outputState.selectedIds.add(event.target.dataset.outputRecord);else outputState.selectedIds.delete(event.target.dataset.outputRecord);invalidateOutput();render();}
 });
@@ -1640,6 +1811,8 @@ function handleWorkspaceClick(event) {
     if(button.dataset.action==='discard-photo'){pendingPhoto=null;$('photoInput').value='';$('cameraInput').value='';renderDraftNotice();notify('未保存の写真を取り消しました。');return;}
     if(button.dataset.action==='resolve-names'){const id=nameDrafts.keys().next().value;if(!id)return;activeGroupId='__all__';useCaseFilter='';onlyMissing=false;activeTargetId=id;activeRecordId='';mode='organize';render();const input=document.querySelector(`[data-name-draft="${CSS.escape(id)}"]`),box=input?.closest('details');if(box)box.open=true;input?.scrollIntoView({block:'center'});input?.focus({preventScroll:true});return;}
     if(button.dataset.action==='discard-reports'){const ids=new Set(scopedRecords(project,activeGroupId,reportUseCase).map(c=>c.record.id));for(const key of reportDrafts.keys())if(ids.has(key.slice(0,key.indexOf(':'))))reportDrafts.delete(key);render();notify('表示中の調書の編集を取り消しました。他の範囲の下書きは残ります。');return;}
+    if(button.dataset.action==='switch-project'){void run(standbyDialog);return;}
+    if(handleStandbyButton(button))return;
     if (button.dataset.action === 'new') { newProjectDialog(); return; }
     if(button.dataset.action==='start-trial'){run(startTrial);return;}
     if(button.dataset.action==='convert-trial'){convertTrialDialog();return;}
@@ -1750,7 +1923,7 @@ function updateAppDialog() {
   const state=offlineManager.getState();
   openDialog('アプリの更新',`<p>現在：${esc(state.currentVersion||'不明')}<br>新しい版：${esc(state.updateVersion||state.preparedVersion||'準備済みの版')}</p><p class="dialog-note">入力内容を一時保存してから再読み込みします。工事と原本は消えません。念のため先に作業ZIPを保存してください。更新に失敗しても旧版のまま使え、通信復帰後に再試行できます。</p>${checkbox('一時保存して画面を更新することを確認しました',{name:'confirmed',required:true})}`,async()=>{
     if(pendingPhoto)throw new Error('未保存の写真があります。再試行か取消をしてから更新してください。');
-    if(!project&&(initialProjectName||initialRouteName))throw new Error('入力中の工事名があります。工事を始めるか空欄にしてから更新してください。');
+    if(!project&&(initialProjectName||initialRouteName||initialMoreRoutes))throw new Error('入力中の工事名があります。工事を始めるか空欄にしてから更新してください。');
     if(project){
       if(!storage)throw new Error('一時保存を使えません。作業ZIPを保存してから更新してください。');
       await sessionSaver.pause();await storage.saveSession(project.id,sessionSnapshot(project));sessionSaver.reset();
@@ -1813,6 +1986,7 @@ async function start() {
       }
       if(saved.sessionIssue)notify(`工事と写真を再開しました。画面・下書きは復元できませんでした：${saved.sessionIssue}`,true);
     }
+    await refreshStandby();
   } catch (error) {
     storage = null; storageError = error.message;
     feedback.setStorageWarning(`${storageError} カメラ撮影は使えません。「写真から選ぶ」とZIPは使えます。再読み込みで作業が消えるため、作業ZIPに保存してください。`);

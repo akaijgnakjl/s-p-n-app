@@ -1,12 +1,16 @@
 import { LIMITS } from './definitions.js';
 
 const DATABASE_NAME = 'field-photo-handoff';
-const DATABASE_VERSION = 2;
+// 版3：待機中の工事（standby＝一覧用の情報、standbyData＝工事と下書き）。原本は originals のまま動かさない。
+// 古い版の画面は待機中の原本を知らないため、版を上げて同時に開けないようにする。
+const DATABASE_VERSION = 3;
+/** 待機に入れておける工事の数（開いている工事は含めない）。 */
+export const STANDBY_LIMIT = 10;
 const CURRENT = 'current';
 const SESSION_CURRENT = 'session-current';
 const UNINITIALIZED = Symbol('uninitialized revision');
 const revisionOf = metadata => metadata?.revision ?? metadata?.savedAt ?? null;
-const ALL_STORES = ['metadata', 'originals', 'viewState', 'drafts'];
+const ALL_STORES = ['metadata', 'originals', 'viewState', 'drafts', 'standby', 'standbyData'];
 const SESSION_STORES = ['metadata', 'viewState', 'drafts'];
 export const SESSION_MAX_BYTES = 2 * 1024 * 1024;
 const validId = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,100}$/.test(value);
@@ -72,6 +76,23 @@ function databaseError(error) {
   return error instanceof Error ? error : new Error('端末に保存できませんでした。作業ZIPを保存してからやり直してください。');
 }
 
+/** 待機中の一覧に出す情報。写真そのものは読まない。 */
+function standbyRow(metadata, session) {
+  const project = metadata.project, view = session?.view, drafts = session?.drafts;
+  const slots = (project.targets ?? []).flatMap(target => (target.records ?? []).flatMap(record => record.slots ?? []));
+  const count = value => Array.isArray(value) ? value.length : 0;
+  return {
+    id: project.id, name: project.name, trial: project.trial === true, workDate: project.workDate?.value ?? '',
+    routes: (project.groups ?? []).filter(group => group.kind === '路線').map(group => group.name),
+    targets: (project.targets ?? []).length, photos: project.photos.length, bytes: project.photos.reduce((sum, photo) => sum + photo.size, 0),
+    slots: slots.filter(slot => slot.status !== 'unnecessary').length, taken: slots.filter(slot => slot.status === 'taken').length,
+    zipDirty: view?.zipDirty !== false, lastExportAt: typeof view?.lastExportAt === 'string' ? view.lastExportAt : null,
+    drafts: count(drafts?.names) + count(drafts?.reports) + count(drafts?.boards) + (drafts?.pendingPaste ? 1 : 0),
+    updatedAt: project.updatedAt ?? null, parkedAt: new Date().toISOString(), photoIds: project.photos.map(photo => photo.id),
+  };
+}
+const publicRow = ({ photoIds, ...row }) => row;
+
 function snapshot(project, originals) {
   if (!project || typeof project !== 'object' || !Array.isArray(project.photos) || !(originals instanceof Map)) {
     throw new Error('保存する工事データと写真の形式が正しくありません。');
@@ -99,7 +120,7 @@ function snapshot(project, originals) {
   return { project: copy, originals: files };
 }
 
-/** One active work package; originals are immutable and stored separately from editable metadata. */
+/** One active work package and up to STANDBY_LIMIT parked ones; originals are immutable and stored separately from editable metadata. */
 export async function openStorage() {
   if (!globalThis.indexedDB) throw new Error('このブラウザーでは端末に保存できません。');
   const db = await new Promise((resolve, reject) => {
@@ -113,6 +134,8 @@ export async function openStorage() {
       if (!result.objectStoreNames.contains('originals')) result.createObjectStore('originals');
       if (!result.objectStoreNames.contains('viewState')) result.createObjectStore('viewState');
       if (!result.objectStoreNames.contains('drafts')) result.createObjectStore('drafts');
+      if (!result.objectStoreNames.contains('standby')) result.createObjectStore('standby');
+      if (!result.objectStoreNames.contains('standbyData')) result.createObjectStore('standbyData');
     };
     request.onsuccess = () => {
       if (settled) { request.result.close(); return; }
@@ -198,44 +221,110 @@ export async function openStorage() {
     return sessionToken(marker);
   }
 
+  const photoIdsOf = metadata => (Array.isArray(metadata?.project?.photos) ? metadata.project.photos : []).map(photo => photo.id);
+  /** 同じ transaction の中で、いくつかの読み取りがそろってから続ける。 */
+  function readAll(requests, done, fail) {
+    let left = requests.length;
+    for (const request of requests) request.onsuccess = () => { if (--left) return; try { done(requests.map(item => item.result)); } catch (error) { fail(error); } };
+  }
+  function readStandbyRows(tx, done, fail) {
+    const rows = new Map(), cursor = tx.objectStore('standby').openCursor();
+    cursor.onsuccess = () => {
+      const item = cursor.result;
+      if (item) { rows.set(item.key, item.value); item.continue(); return; }
+      try { done(rows); } catch (error) { fail(error); }
+    };
+  }
+  /** 開いている工事を待機へ。原本は originals に置いたまま、持ち主の記録だけを移す。 */
+  function putStandby(tx, metadata, session) {
+    const id = metadata.project.id;
+    tx.objectStore('standby').put(standbyRow(metadata, session), id);
+    tx.objectStore('standbyData').put({ project: metadata.project, bundleId: metadata.bundleId ?? null, savedAt: metadata.savedAt ?? new Date().toISOString(), session }, id);
+  }
+  function checkStandbyRoom(rows, adding) {
+    if (rows.size + adding > STANDBY_LIMIT) throw new Error(`待機に入れておける工事は${STANDBY_LIMIT}件までです。待機中の工事を開いて作業を終了するか、「消す」で減らしてください。`);
+  }
+
   function saveSnapshot(data, replace, bundleId, session, options) {
     return transaction('readwrite', (tx, setResult, fail) => {
       const metadata = tx.objectStore('metadata');
       const files = tx.objectStore('originals');
-      const oldMetadata = metadata.get(CURRENT);
-      const oldSession = metadata.get(SESSION_CURRENT);
-      let metadataDone = false, sessionDone = false;
-      oldMetadata.onsuccess = () => { metadataDone = true; finish(); };
-      oldSession.onsuccess = () => { sessionDone = true; finish(); };
-      function finish() {
-        if (!metadataDone || !sessionDone) return;
-        try {
-          const previous = oldMetadata.result;
-          // The read and comparison share the write transaction. Do not clear or
-          // schedule any mutation until this instance's loaded snapshot is current.
-          checkRevision(previous);
-          checkSessionRevision(oldSession.result);
-          const revision = crypto.randomUUID();
-          if (replace) {
-            files.clear();
-            for (const [id, blob] of data.originals) files.put(blob, id);
-          } else {
+      const write = previous => {
+        const revision = crypto.randomUUID();
+        metadata.put({ project: data.project, bundleId: replace ? bundleId : (previous?.bundleId ?? null), savedAt: new Date().toISOString(), revision }, CURRENT);
+        const sessionRevision = writeSession(tx, data.project.id, revision, session, { clear: true });
+        setResult({ revision, sessionRevision });
+      };
+      readAll([metadata.get(CURRENT), metadata.get(SESSION_CURRENT)], ([previous, oldSession]) => {
+        // The read and comparison share the write transaction. Do not clear or
+        // schedule any mutation until this instance's loaded snapshot is current.
+        checkRevision(previous);
+        checkSessionRevision(oldSession);
+        if (replace) {
+          readStandbyRows(tx, rows => {
+            const id = data.project.id, sameOpen = previous?.project?.id === id;
+            const park = Boolean(options.park) && Boolean(previous) && !sameOpen, keep = new Map();
+            // 同じ工事が待機中にあれば、その分は今から開く方に置き換わる。
+            const others = new Map([...rows].filter(([key]) => key !== id));
+            if (park) checkStandbyRoom(others, 1);
+            for (const row of others.values()) for (const photoId of row.photoIds) keep.set(photoId, row.name);
+            if (park) for (const photoId of photoIdsOf(previous)) keep.set(photoId, previous.project.name);
+            const clash = [...data.originals.keys()].find(photoId => keep.has(photoId));
+            if (clash) throw new Error(`待機に入れた工事「${keep.get(clash)}」と同じ写真が入っています。そちらを開いて作業を終了してから、もう一度開いてください。`);
+            if (rows.has(id)) { tx.objectStore('standby').delete(id); tx.objectStore('standbyData').delete(id); }
+            if (park) putStandby(tx, previous, options.park.session ?? null);
             const keys = files.getAllKeys();
             keys.onsuccess = () => {
               try {
-                const existing = new Set(keys.result);
-                for (const id of existing) if (!data.originals.has(id)) files.delete(id);
-                // Editing a board or assignment never rewrites unchanged original blobs.
-                // Only an explicit resize (options.rewrite) replaces a stored photo, in this same transaction.
-                for (const [id, blob] of data.originals) if (!existing.has(id) || options.rewrite?.has(id)) files.put(blob, id);
+                for (const key of keys.result) if (!keep.has(key) && !data.originals.has(key)) files.delete(key);
+                for (const [photoId, blob] of data.originals) files.put(blob, photoId);
               } catch (error) { fail(error); }
             };
+            write(previous);
+          }, fail);
+          return;
+        }
+        // ほかの工事の上に書かない（切り替えの途中で古い画面が保存しようとした時など）。
+        if (previous && previous.project?.id !== data.project.id) throw conflict('開いている工事が変わりました。再読み込みしてください。');
+        const keys = files.getAllKeys();
+        keys.onsuccess = () => {
+          try {
+            const existing = new Set(keys.result);
+            // 待機中の工事の原本もここにあるため、消すのは「この工事にあって、なくなった写真」だけ。
+            for (const photoId of photoIdsOf(previous)) if (!data.originals.has(photoId)) files.delete(photoId);
+            // Editing a board or assignment never rewrites unchanged original blobs.
+            // Only an explicit resize (options.rewrite) replaces a stored photo, in this same transaction.
+            for (const [id, blob] of data.originals) if (!existing.has(id) || options.rewrite?.has(id)) files.put(blob, id);
+          } catch (error) { fail(error); }
+        };
+        write(previous);
+      }, fail);
+    }, ALL_STORES, options).then(({ revision, sessionRevision }) => { expectedRevision = revision; expectedSessionRevision = sessionRevision; });
+  }
+
+  /** 開いている工事を待機に入れ、nextId の工事を開いた状態にする。nextId が null なら待機に入れるだけ。写真は動かさない。 */
+  function exchange(nextId, session, options) {
+    return transaction('readwrite', (tx, setResult, fail) => {
+      const metadata = tx.objectStore('metadata');
+      readAll([metadata.get(CURRENT), metadata.get(SESSION_CURRENT)], ([previous, oldSession]) => {
+        if (expectedRevision === UNINITIALIZED) throw conflict('保存済みの作業を読み込んでから切り替えてください。');
+        checkRevision(previous); checkSessionRevision(oldSession);
+        const go = next => readStandbyRows(tx, rows => {
+          if (nextId !== null && (!next || !rows.has(nextId))) throw new Error('待機中の工事が見つかりません。別のタブで開いたか消した可能性があります。');
+          if (previous) checkStandbyRoom(rows, nextId === null ? 1 : 0);
+          if (nextId !== null) { tx.objectStore('standby').delete(nextId); tx.objectStore('standbyData').delete(nextId); }
+          if (previous) putStandby(tx, previous, session);
+          if (nextId === null) {
+            metadata.delete(CURRENT); metadata.delete(SESSION_CURRENT); tx.objectStore('viewState').clear(); tx.objectStore('drafts').clear();
+            setResult({ revision: null, sessionRevision: null }); return;
           }
-          metadata.put({ project: data.project, bundleId: replace ? bundleId : (previous?.bundleId ?? null), savedAt: new Date().toISOString(), revision }, CURRENT);
-          const sessionRevision = writeSession(tx, data.project.id, revision, session, { clear: true });
-          setResult({ revision, sessionRevision });
-        } catch (error) { fail(error); }
-      }
+          const revision = crypto.randomUUID();
+          metadata.put({ project: next.project, bundleId: next.bundleId ?? null, savedAt: next.savedAt ?? new Date().toISOString(), revision }, CURRENT);
+          setResult({ revision, sessionRevision: writeSession(tx, nextId, revision, next.session ?? null, { clear: true }) });
+        }, fail);
+        if (nextId === null) go(null);
+        else readAll([tx.objectStore('standbyData').get(nextId)], ([next]) => go(next), fail);
+      }, fail);
     }, ALL_STORES, options).then(({ revision, sessionRevision }) => { expectedRevision = revision; expectedSessionRevision = sessionRevision; });
   }
 
@@ -244,7 +333,7 @@ export async function openStorage() {
     load(options = {}) {
       return enqueue(() => transaction('readonly', (tx, setResult, fail) => {
         const originals = new Map();
-        let metadata;
+        let metadata, keys, rows;
         let filesDone = false;
         let metadataDone = false;
         let marker, markerDone = false, view, drafts, viewDone = false, draftsDone = false, sessionReadError = '';
@@ -268,14 +357,22 @@ export async function openStorage() {
             readAuxiliary('viewState', metadata.project.id, value => { view = value; viewDone = true; });
             readAuxiliary('drafts', metadata.project.id, value => { drafts = value; draftsDone = true; });
           } else { viewDone = draftsDone = true; }
-          finish();
+          readFiles(); finish();
         };
-        const cursor = tx.objectStore('originals').openCursor();
-        cursor.onsuccess = () => {
-          const item = cursor.result;
-          if (item) { originals.set(item.key, item.value); item.continue(); }
-          else { filesDone = true; finish(); }
-        };
+        const keyRequest = tx.objectStore('originals').getAllKeys();
+        keyRequest.onsuccess = () => { keys = keyRequest.result; readFiles(); };
+        readStandbyRows(tx, value => { rows = value; readFiles(); }, fail);
+        // 待機中の工事の原本は読まない。どの工事のものでもない原本があれば、今までどおり不一致として止める。
+        function readFiles() {
+          if (!metadataDone || !keys || !rows) return;
+          const parked = new Set([...rows.values()].flatMap(row => row.photoIds)), wanted = keys.filter(key => !parked.has(key));
+          let left = wanted.length;
+          if (!left) { filesDone = true; finish(); return; }
+          for (const key of wanted) {
+            const file = tx.objectStore('originals').get(key);
+            file.onsuccess = () => { originals.set(key, file.result); if (!--left) { filesDone = true; finish(); } };
+          }
+        }
         function finish() {
           if (!filesDone || !metadataDone || !markerDone || !viewDone || !draftsDone) return;
           if (!metadata) {
@@ -295,6 +392,81 @@ export async function openStorage() {
         expectedSessionRevision = result.sessionRevision;
         return result.data;
       }), options);
+    },
+    /** 待機中の工事の一覧（写真は読まない）。待機に入れた順の新しいものから。 */
+    listStandby(options = {}) {
+      return enqueue(() => transaction('readonly', (tx, setResult, fail) => {
+        readStandbyRows(tx, rows => setResult([...rows.values()].map(publicRow).sort((a, b) => String(b.parkedAt).localeCompare(String(a.parkedAt)))), fail);
+      }, ['standby'], options), options);
+    },
+    /** 待機中の工事の中身。切り替える前の確認と、作業ZIPの保存に使う。 */
+    readStandby(id, options = {}) {
+      if (!validId(id)) return Promise.reject(new Error('待機中の工事の指定が正しくありません。'));
+      return enqueue(() => transaction('readonly', (tx, setResult, fail) => {
+        const originals = new Map();
+        readAll([tx.objectStore('standbyData').get(id)], ([row]) => {
+          if (!row) throw new Error('待機中の工事が見つかりません。別のタブで開いたか消した可能性があります。');
+          const finish = () => { const session = plainObject(row.session) ? sessionSnapshot(row.session) : null; setResult({ ...snapshot(row.project, originals), bundleId: row.bundleId ?? null, session, sessionIssue: null }); };
+          const ids = photoIdsOf(row); if (!ids.length) { finish(); return; }
+          const requests = ids.map(photoId => { const request = tx.objectStore('originals').get(photoId); return request; });
+          readAll(requests, values => { values.forEach((value, index) => originals.set(ids[index], value)); finish(); }, fail);
+        }, fail);
+      }, ['standbyData', 'originals'], options), options);
+    },
+    /** 開いている工事（session は今の画面と下書き）を待機に入れ、待機中の工事 id を開いた状態にする。 */
+    switchTo(id, session = null, options = {}) {
+      let data;
+      try { if (!validId(id)) throw new Error('待機中の工事の指定が正しくありません。'); data = session === null ? null : sessionSnapshot(session); } catch (error) { return Promise.reject(error); }
+      return enqueue(() => exchange(id, data, options), options);
+    },
+    /** 開いている工事を待機に入れて、何も開いていない状態にする。 */
+    park(session = null, options = {}) {
+      let data;
+      try { data = session === null ? null : sessionSnapshot(session); } catch (error) { return Promise.reject(error); }
+      return enqueue(() => exchange(null, data, options), options);
+    },
+    /** 受け取った工事・開いた作業ZIPを、開いている工事はそのままで待機中に入れる。同じ工事が待機中にある時は replace: true の時だけ置き換える。 */
+    addStandby(project, originals, bundleId = null, session = null, options = {}) {
+      let data, sessionData;
+      try { abortIfNeeded(options.signal); data = snapshot(project, originals); sessionData = session === null ? null : sessionSnapshot(session); } catch (error) { return Promise.reject(error); }
+      return enqueue(() => transaction('readwrite', (tx, setResult, fail) => {
+        const files = tx.objectStore('originals'), id = data.project.id;
+        readAll([tx.objectStore('metadata').get(CURRENT)], ([current]) => {
+          if (current?.project?.id === id) throw new Error('同じ工事を開いています。待機中には入れられません。');
+          readStandbyRows(tx, rows => {
+            const same = rows.get(id);
+            if (same && !options.replace) throw new Error(`同じ工事「${same.name}」が待機中にあります。`);
+            checkStandbyRoom(rows, same ? 0 : 1);
+            const keep = new Map(photoIdsOf(current).map(photoId => [photoId, current.project.name]));
+            for (const row of rows.values()) if (row.id !== id) for (const photoId of row.photoIds) keep.set(photoId, row.name);
+            const clash = [...data.originals.keys()].find(photoId => keep.has(photoId));
+            if (clash) throw new Error(`工事「${keep.get(clash)}」と同じ写真が入っています。そちらの作業を終了してから、もう一度入れてください。`);
+            for (const photoId of same?.photoIds ?? []) if (!data.originals.has(photoId)) files.delete(photoId);
+            for (const [photoId, blob] of data.originals) files.put(blob, photoId);
+            putStandby(tx, { project: data.project, bundleId }, sessionData); setResult(null);
+          }, fail);
+        }, fail);
+      }, ['metadata', 'originals', 'standby', 'standbyData'], options), options).finally(() => data.originals.clear());
+    },
+    /** 待機中の工事の作業ZIPを保存した印を付ける。 */
+    markStandbyExported(id, lastExportAt, options = {}) {
+      return enqueue(() => transaction('readwrite', (tx, setResult, fail) => {
+        readAll([tx.objectStore('standby').get(id), tx.objectStore('standbyData').get(id)], ([row, data]) => {
+          if (!row || !data) throw new Error('待機中の工事が見つかりません。');
+          if (plainObject(data.session?.view)) { data.session.view.zipDirty = row.drafts > 0; data.session.view.lastExportAt = lastExportAt; tx.objectStore('standbyData').put(data, id); }
+          tx.objectStore('standby').put({ ...row, zipDirty: row.drafts > 0, lastExportAt }, id); setResult(null);
+        }, fail);
+      }, ['standby', 'standbyData'], options), options);
+    },
+    /** 待機中の工事を1件、原本ごと消す。 */
+    removeStandby(id, options = {}) {
+      return enqueue(() => transaction('readwrite', (tx, setResult, fail) => {
+        readAll([tx.objectStore('standby').get(id)], ([row]) => {
+          if (!row) throw new Error('待機中の工事が見つかりません。別のタブで開いたか消した可能性があります。');
+          for (const photoId of row.photoIds) tx.objectStore('originals').delete(photoId);
+          tx.objectStore('standby').delete(id); tx.objectStore('standbyData').delete(id); setResult(null);
+        }, fail);
+      }, ['standby', 'standbyData', 'originals'], options), options);
     },
     save(project, originals, session, options = {}) {
       let data, sessionData;
@@ -334,25 +506,18 @@ export async function openStorage() {
         }
       }, SESSION_STORES, options).then(revision => { expectedSessionRevision = revision; }), options);
     },
+    /** 開いている工事だけを消す。待機中の工事と原本は残す。 */
     clear(options = {}) {
       return enqueue(() => transaction('readwrite', (tx, setResult, fail) => {
-        const metadata = tx.objectStore('metadata');
-        const current = metadata.get(CURRENT);
-        const currentSession = metadata.get(SESSION_CURRENT);
-        let currentDone = false, sessionDone = false;
-        current.onsuccess = () => { currentDone = true; finish(); };
-        currentSession.onsuccess = () => { sessionDone = true; finish(); };
-        function finish() {
-          if (!currentDone || !sessionDone) return;
-          try {
-            checkRevision(current.result);
-            checkSessionRevision(currentSession.result);
-            metadata.clear();
-            tx.objectStore('originals').clear();
-            tx.objectStore('viewState').clear(); tx.objectStore('drafts').clear();
-            setResult(null);
-          } catch (error) { fail(error); }
-        }
+        const metadata = tx.objectStore('metadata'), files = tx.objectStore('originals');
+        readAll([metadata.get(CURRENT), metadata.get(SESSION_CURRENT)], ([current, currentSession]) => {
+          checkRevision(current);
+          checkSessionRevision(currentSession);
+          for (const photoId of photoIdsOf(current)) files.delete(photoId);
+          metadata.clear();
+          tx.objectStore('viewState').clear(); tx.objectStore('drafts').clear();
+          setResult(null);
+        }, fail);
       }, ALL_STORES, options).then(revision => { expectedRevision = revision; expectedSessionRevision = null; }), options);
     },
   };
