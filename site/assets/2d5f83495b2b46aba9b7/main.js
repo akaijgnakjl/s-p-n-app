@@ -1546,7 +1546,7 @@ const transferView=createTransferView({
   saveFile:download,notify,isBusy:()=>busy,onOpened:id=>{if(sentKeys.has(id))handedKeys.add(sentKeys.get(id));},
 });
 $('transferStatus').onclick=()=>transferView.show();
-$('openTransfer').onclick=()=>{$('workMenu').open=false;transferView.show();};
+$('openTransfer').onclick=$('openTransferQuick').onclick=()=>{$('workMenu').open=false;transferView.show();};
 // ふつうの「カメラ」で QR を読むと、鍵の入ったアドレスで開く。つなぐのに使ったら、すぐアドレスから消す。
 function joinFromAddress(){
   if(!parsePairLink(location.hash))return;
