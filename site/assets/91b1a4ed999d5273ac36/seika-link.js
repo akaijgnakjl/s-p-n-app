@@ -5,7 +5,7 @@
 export const SEIKA_URL = 'http://127.0.0.1:47615/v1/';
 const STORE_KEY = 'spn-seika-link';
 
-const isPC = () => {
+export const isPC = () => {
   try { return globalThis.matchMedia?.('(pointer: fine)').matches === true && !/Android|iPhone|iPad|iPod|Mobile/i.test(globalThis.navigator?.userAgent || ''); }
   catch { return false; }
 };

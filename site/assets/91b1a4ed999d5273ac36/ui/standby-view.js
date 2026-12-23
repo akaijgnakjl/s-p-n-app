@@ -15,9 +15,9 @@ const card = (row, buttons, className = '') => `<article class="standby-card ${c
 const standbyCard = row => card(row, button('この工事を開く', { variant: 'primary', attrs: { 'data-standby-open': row.id, 'aria-label': `「${row.name}」を開く` } }) + (row.trial ? '' : button('作業ZIPを保存', { attrs: { 'data-standby-zip': row.id, 'aria-label': `「${row.name}」の作業ZIPを保存` } })) + button('消す', { variant: 'danger', attrs: { 'data-standby-remove': row.id, 'aria-label': `「${row.name}」を消す` } }));
 
 /** 「工事を切り替える」の小窓。open は開いている工事（無ければ null）。 */
-export function renderStandbyDialog({ open = null, rows = [] } = {}) {
+export function renderStandbyDialog({ open = null, rows = [], share = false } = {}) {
   const list = rows.length ? rows.map(standbyCard).join('') : '<p class="hint keep">待機中の工事はありません。「＋ 別の工事を始める」か「作業ZIPを開く」で次の工事を入れると、今の工事は待機中に残ります。</p>';
-  return `<div class="standby-panel">${open ? `<h3>開いている工事</h3>${card(open, '', 'is-open')}` : ''}<h3>待機中の工事（${rows.length} / ${STANDBY_LIMIT}件）</h3><div class="standby-list">${list}</div>${actions(button('＋ 別の工事を始める', { attrs: { 'data-standby-new': 'true' } }) + button('作業ZIPを開く', { attrs: { 'data-standby-zip-open': 'true' } }))}<p class="hint keep">切り替えても、撮った写真・黒板・書きかけの入力はそのまま残ります。どの工事もこの端末の中だけにあるので、作業の区切りで作業ZIPも保存してください。</p></div>`;
+  return `<div class="standby-panel">${open ? `<h3>開いている工事</h3>${card(open, '', 'is-open')}` : ''}<h3>待機中の工事（${rows.length} / ${STANDBY_LIMIT}件）</h3><div class="standby-list">${list}</div>${actions(button('＋ 別の工事を始める', { attrs: { 'data-standby-new': 'true' } }) + (share ? button('共有の工事を開く', { attrs: { 'data-share-action': 'list' } }) : '') + button('作業ZIPを開く', { attrs: { 'data-standby-zip-open': 'true' } }))}<p class="hint keep">切り替えても、撮った写真・黒板・書きかけの入力はそのまま残ります。どの工事もこの端末の中だけにあるので、作業の区切りで作業ZIPも保存してください。</p></div>`;
 }
 /** 何も開いていない最初の画面に出す一覧。 */
 export function renderStandbyPanel(rows = []) {
@@ -25,9 +25,9 @@ export function renderStandbyPanel(rows = []) {
   return `<section class="panel standby-home">${panelHeading(`待機中の工事（${rows.length}件）`, { description: '「この工事を開く」で、前の続きから始めます。', actions: button('＋ 新しい工事を作る', { variant: 'primary', attrs: { 'data-action': 'home-new-project' } }) })}<div class="standby-list">${rows.map(standbyCard).join('')}</div></section>`;
 }
 /** 待機中の工事を消す前の確認。 */
-export function renderStandbyRemove(row, { handed = false } = {}) {
-  const keep = row.trial ? 'お試しの工事です。作業ZIPには保存されていません。' : handed ? 'この工事は「スマホとつなぐ」で送り、相手の端末で開いたことを確認済みです。' : row.zipDirty ? '<strong>作業ZIPに保存していない変更があります。</strong>残す時は、先に作業ZIPを保存してください。' : '作業ZIPに保存済みです。保存先にファイルがあるか確かめてください。';
-  return `<p class="dialog-note"><strong>${esc(row.name)}</strong>（${esc(routesLabel(row.routes))}・対象${row.targets}件・原本${row.photos}枚）をこの端末から消します。消した内容は元に戻せません。</p><p class="hint keep">${keep}${row.drafts ? ` 書きかけの入力 ${row.drafts}件は作業ZIPに入りません。残す時は、一度開いて保存してください。` : ''}</p><div class="dialog-fields">${row.trial ? '' : actions(button('作業ZIPを保存', { id: 'standbyBackup' }))}${checkbox(row.trial || !row.zipDirty || handed ? 'この工事を端末から消すことを確認しました' : '作業ZIPを保存した（または、この工事は不要）ことを確認しました', { name: 'confirmed', required: true })}</div>`;
+export function renderStandbyRemove(row, { handed = false, shared = false } = {}) {
+  const keep = row.trial ? 'お試しの工事です。作業ZIPには保存されていません。' : shared ? '共有フォルダーに保存済みです。「共有の工事」からまた開けます。' : handed ? 'この工事は「スマホとつなぐ」で送り、相手の端末で開いたことを確認済みです。' : row.zipDirty ? '<strong>作業ZIPに保存していない変更があります。</strong>残す時は、先に作業ZIPを保存してください。' : '作業ZIPに保存済みです。保存先にファイルがあるか確かめてください。';
+  return `<p class="dialog-note"><strong>${esc(row.name)}</strong>（${esc(routesLabel(row.routes))}・対象${row.targets}件・原本${row.photos}枚）をこの端末から消します。消した内容は元に戻せません。</p><p class="hint keep">${keep}${row.drafts ? ` 書きかけの入力 ${row.drafts}件は作業ZIPに入りません。残す時は、一度開いて保存してください。` : ''}</p><div class="dialog-fields">${row.trial ? '' : actions(button('作業ZIPを保存', { id: 'standbyBackup' }))}${checkbox(row.trial || !row.zipDirty || handed || shared ? 'この工事を端末から消すことを確認しました' : '作業ZIPを保存した（または、この工事は不要）ことを確認しました', { name: 'confirmed', required: true })}</div>`;
 }
 
 const compare = item => `<table class="standby-compare"><tr><th></th><th>写真</th><th>最後の変更</th></tr>${[['今この端末にある方', item.existing], ['受け取った方', item.incoming]].map(([label, side]) => `<tr><td>${label}</td><td>${side.photos}枚</td><td>${esc(timeLabel(side.updatedAt) || '不明')}${side.newer ? ' ・ 新しい' : ''}</td></tr>`).join('')}</table>`;
