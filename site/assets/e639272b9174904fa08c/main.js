@@ -12,7 +12,7 @@ import {readTSScreenshot,createTSReader,tsStationPreview} from './ts-screenshot.
 import {applyTSScreenshot,matchTSTarget} from './ts-screenshot-data.js';
 import {setRouteSection,describeTargetDeletion,deleteTargets,setTSCommonFields,TS_COMMON_KEYS,setTSStationNotation,setGroupApplyBoard,renameTargets,deleteEmptyGroup} from './workflow.js';
 import {relinkBoardDrafts,linkedBoard,replacePhotoBoard} from './board-link.js';
-import { openStorage } from './storage.js';
+import { openStorage, STANDBY_LIMIT } from './storage.js';
 import { exportWorkPackage, importWorkPackage, PACKAGE_LIMITS } from './package.js';
 import {renameProject,renameGroup,updateTarget,saveRecordBoard,savePhotoBoard,describePhotoMove,movePhoto,describePhotoDelete,deletePhoto,setReportField,describeReportPaste,applyReportPaste,setReportSection,reviewReport} from './workflow.js';
 import {reportReviewState,reportMissingFields,constructionSection,sectionLabel,STATION_NOTATIONS,getReportItemName,getReportItemNames,updateReportItemNames,visibleReportColumns,TS_STATION_NOTATIONS} from './report-data.js';
@@ -33,8 +33,8 @@ import {parsePairLink} from './transfer/link.js';
 import {renderProjectHeader,renderCapacity,renderPhotoSize,renderWorkDate,renderInitialView,renderProjectSetupFields,renderHandoff,renderFinishWork} from './ui/project-view.js';
 import {mountAppShell} from './ui/shell.js';
 import {createSeikaLink} from './seika-link.js';
-import {readOutbox,buildLinkPlan,applyLinkPlan,buildReport,chooseLinkProject,chooseLinkRoute} from './seika-link-data.js';
-import {renderLinkBatch} from './ui/seika-link-view.js';
+import {readOutbox,readOutboxBatch,chooseBatchPlaces,planCounts,buildLinkPlan,applyLinkPlan,buildReport,chooseLinkProject,chooseLinkRoute} from './seika-link-data.js';
+import {renderLinkBatch,renderLinkMany} from './ui/seika-link-view.js';
 import {renderGuide} from './ui/guide.js';
 import {createNotifications} from './ui/notifications.js';
 import {createFloatingDisclosures} from './ui/floating.js';
@@ -128,54 +128,135 @@ function renderSeikaLink(state){
   notice.hidden=!state.pendingId;
 }
 const seikaGroupId=()=>activeGroupId==='__all__'?null:activeGroupId||null;
+/** 入れられる工事（開いている工事と待機中の工事）。お試しには入れない。 */
+function seikaPlaces(){
+  const openable=project&&!isTrialMode()?[{id:project.id,name:project.name,routes:project.groups.filter(g=>g.kind==='路線').map(g=>g.name),open:true}]:[];
+  return [...openable,...standbyRows.filter(row=>!row.trial&&row.id!==project?.id)];
+}
+/** 入れ先の工事の中身と、送られた路線ごとの入れ先（groupId・'new'・''＝選んでもらう）。 */
+async function seikaTarget(outbox,dest){
+  const target=dest===project?.id?project:dest&&dest!=='new'?upgradeProject((await storage.readStandby(dest)).project):null;
+  return {target,routes:outbox.parts.map(part=>dest?chooseLinkRoute(target,part.route,dest===project?.id?seikaGroupId():null):'')};
+}
+const seikaPlans=(outbox,target,dest,routes)=>outbox.parts.map((part,index)=>dest&&routes[index]?buildLinkPlan(target,part.outbox,{groupId:routes[index]==='new'?null:routes[index]}):null);
+/** 1つの工事へ入れる（next をその場で変える）。total に数を足す。 */
+function applySeikaParts(next,outbox,routes,choices,total,created=false){
+  outbox.parts.forEach((part,index)=>{
+    const place=created?chooseLinkRoute(next,part.route||'路線',null):routes[index];
+    const plan=buildLinkPlan(next,part.outbox,{groupId:!place||place==='new'?null:place}),result=applyLinkPlan(next,plan,choices[index]);
+    for(const key of ['created','renamed','fields'])total[key]+=result[key];total.notNeeded+=result.notNeeded||0;total.section||=result.section;
+    total.notes.push(...planCounts(plan).conflicts,...result.notes.map(note=>outbox.parts.length>1?`${part.route}：${note}`:note));
+  });
+}
+const seikaTotal=()=>({created:0,renamed:0,fields:0,section:false,notNeeded:0,notes:[]});
+function checkSeikaRoutes(routes){
+  if(routes.some(value=>!value))throw new Error('入れる路線を選んでください。');
+  const fixed=routes.filter(value=>value!=='new');if(new Set(fixed).size!==fixed.length)throw new Error('2つの路線を、写真帳の同じ路線へは入れられません。路線ごとに入れ先を分けてください。');
+}
+/** まとめて入れる時の1件分。今開いている工事は開いたまま、待機中の工事はその場で書き換え、無い工事は作って待機中に入れる。入れた工事の id を返す。 */
+async function placeSeika(outbox,dest,routes,choices,total){
+  checkSeikaRoutes(routes);
+  if(dest===project?.id){requireSavedNames();await mutate(next=>applySeikaParts(next,outbox,routes,choices,total));return project.id;}
+  if(dest==='new'){
+    const next=createProject(outbox.project.name);setProjectWorkDate(next,dateToday(),dateToday());addGroup(next,{kind:'路線',name:outbox.parts[0].route||'路線'});
+    applySeikaParts(next,outbox,routes,choices,total,true);next.updatedAt=new Date().toISOString();
+    await placeStandby({project:next,originals:new Map()});return next.id;
+  }
+  const row=standbyRows.find(item=>item.id===dest);
+  // 書きかけがある工事は、その書きかけと合わせて直せるように、開いてから入れる。
+  if(row?.drafts){await switchProject(dest);await mutate(next=>applySeikaParts(next,outbox,routes,choices,total));return project.id;}
+  const saved=await storage.readStandby(dest),next=upgradeProject(saved.project);
+  applySeikaParts(next,outbox,routes,choices,total);next.updatedAt=new Date().toISOString();
+  const session=saved.session?structuredClone(saved.session):createSession(next);session.view.zipDirty=true;
+  await cancellable(signal=>storage.addStandby(next,saved.originals,saved.bundleId,session,{signal,replace:true}));await refreshStandby();return next.id;
+}
 async function openSeikaOutbox(){
   const raw=await seikaLink.fetchOutbox();
   if(!raw)throw new Error('成果作成に送られたデータがありません。成果作成で「写真帳へ送る」を押してください。');
+  const batch=readOutboxBatch(raw);if(batch){await openSeikaBatch(batch);return;}
   const outbox=readOutbox(raw);await refreshStandby();
   // 入れる先：開いている工事・待機中の工事・新しい工事。工事名と路線名が合うものを初めに選ぶ（合わなければ選んでもらう）。
-  const openable=project&&!isTrialMode()?[{id:project.id,name:project.name,routes:project.groups.filter(g=>g.kind==='路線').map(g=>g.name),open:true}]:[];
-  const parked=standbyRows.filter(row=>!row.trial&&row.id!==project?.id),places=[...openable,...parked];
-  let dest=chooseLinkProject(places,outbox)?.id??(places.length?'':'new'),target=null,routes=[],plans=[];
-  const load=async()=>{
-    target=dest===project?.id?project:dest&&dest!=='new'?upgradeProject((await storage.readStandby(dest)).project):null;
-    routes=outbox.parts.map(part=>dest?chooseLinkRoute(target,part.route,dest===project?.id?seikaGroupId():null):'');
-  };
-  const body=()=>{
-    plans=outbox.parts.map((part,index)=>dest&&routes[index]?buildLinkPlan(target,part.outbox,{groupId:routes[index]==='new'?null:routes[index]}):null);
-    return renderLinkBatch({outbox,places,dest,target,routes,plans});
-  };
-  await load();
-  openDialog('成果作成から届いたデータ',body(),async data=>{
-    if(!dest)throw new Error('入れる工事を選んでください。');
-    if(routes.some(value=>!value))throw new Error('入れる路線を選んでください。');
-    const fixed=routes.filter(value=>value!=='new');if(new Set(fixed).size!==fixed.length)throw new Error('2つの路線を、写真帳の同じ路線へは入れられません。路線ごとに入れ先を分けてください。');
+  const places=seikaPlaces(),dest=chooseLinkProject(places,outbox)?.id??(places.length?'':'new');
+  await seikaDetailDialog({outbox,places,dest,submit:async({dest,routes,choices})=>{
     if(dest===project?.id)requireSavedNames();
+    const created=dest==='new';let moved='';
+    if(created){await startNewProject(outbox.project.name||outbox.from.site||'成果作成の工事',outbox.parts[0].route||'路線',dateToday(),{keepTrial:true});moved='新しい工事を作りました。';}
+    else if(dest!==project?.id){await switchProject(dest);moved=`待機中の「${project.name}」に切り替えました。`;}
+    // 開いている間に工事が変わっていても、今の工事で比べ直してから入れる。
+    const total=seikaTotal();
+    await mutate(next=>applySeikaParts(next,outbox,routes,choices,total,created));
+    const acked=await seikaLink.ack(outbox.id,project.id);
+    notify(`${moved}成果作成のデータを入れました（${outbox.parts.length>1?`路線 ${outbox.parts.length}本・`:''}新しい点 ${total.created}・名前の変更 ${total.renamed}・値 ${total.fields}${total.section?'・施工区間':''}${total.notNeeded?`・既知点を撮影不要で ${total.notNeeded}`:''}）。${acked?'':'成果作成へ受け取ったことを知らせられませんでした。'}`);
+    for(const note of total.notes)notify(note,true);
+  }});
+}
+/** 1つの工事の違いを確かめる画面。step がある時は、まとめて入れる途中の1件（入れ先は決まっている）。 */
+async function seikaDetailDialog({outbox,places,dest,submit,step=null}){
+  let target=null,routes=[],plans=[];
+  const load=async()=>{({target,routes}=await seikaTarget(outbox,dest));};
+  const body=()=>{plans=seikaPlans(outbox,target,dest,routes);return renderLinkBatch({outbox,places,dest,target,routes,plans,step});};
+  await load();
+  openDialog(step?`成果作成から届いたデータ（${step.index} / ${step.total}）`:'成果作成から届いたデータ',body(),async data=>{
+    if(!dest)throw new Error('入れる工事を選んでください。');
+    checkSeikaRoutes(routes);
     const choices=plans.map((plan,index)=>{
       const pick={},include={},head=`pick:${index}|`;
       for(const [name,value] of data)if(name.startsWith(head))pick[name.slice(head.length)]=String(value);
       for(const item of plan.controls)include[item.key]=data.has(`inc:${index}|${item.key}`);
       return {pick,include};
     });
-    const created=dest==='new';let moved='';
-    if(created){await startNewProject(outbox.project.name||outbox.from.site||'成果作成の工事',outbox.parts[0].route||'路線',dateToday(),{keepTrial:true});moved='新しい工事を作りました。';}
-    else if(dest!==project?.id){await switchProject(dest);moved=`待機中の「${project.name}」に切り替えました。`;}
-    // 開いている間に工事が変わっていても、今の工事で比べ直してから入れる。
-    const total={created:0,renamed:0,fields:0,section:false,notNeeded:0,notes:[]};
-    await mutate(next=>{outbox.parts.forEach((part,index)=>{
-      const place=created?chooseLinkRoute(next,part.route||'路線',null):routes[index];
-      const plan=buildLinkPlan(next,part.outbox,{groupId:!place||place==='new'?null:place}),result=applyLinkPlan(next,plan,choices[index]);
-      for(const key of ['created','renamed','fields'])total[key]+=result[key];total.notNeeded+=result.notNeeded||0;total.section||=result.section;
-      total.notes.push(...result.notes.map(note=>outbox.parts.length>1?`${part.route}：${note}`:note));
-    });});
-    const acked=await seikaLink.ack(outbox.id,project.id);
-    notify(`${moved}成果作成のデータを入れました（${outbox.parts.length>1?`路線 ${outbox.parts.length}本・`:''}新しい点 ${total.created}・名前の変更 ${total.renamed}・値 ${total.fields}${total.section?'・施工区間':''}${total.notNeeded?`・既知点を撮影不要で ${total.notNeeded}`:''}）。${acked?'':'成果作成へ受け取ったことを知らせられませんでした。'}`);
-    for(const note of total.notes)notify(note,true);
+    await submit({dest,routes,choices});
   },'入れる');
   // 入れ先を変えたら、違いの一覧を作り直す。
   $('editorForm').onchange=event=>{
     const name=event.target.name||'';
     if(name==='seikaDest'){const value=event.target.value;void run(async()=>{dest=value;await load();$('dialogBody').innerHTML=body();$('dialogError').hidden=true;});return;}
     if(name.startsWith('seikaRoute')){routes[Number(name.slice(10))]=event.target.value;$('dialogBody').innerHTML=body();$('dialogError').hidden=true;}
+  };
+}
+/** 何件かの工事をまとめて送られた時。違いの無い工事はそのまま入れ、違う所がある工事だけ1件ずつ確かめる。全部終わったら1回だけ「受け取った」を知らせる。 */
+async function openSeikaBatch(batch){
+  if(!storage)throw new Error('一時保存を使えないため、工事をまとめて入れられません。成果作成から1件ずつ送ってください。');
+  await refreshStandby();
+  const places=seikaPlaces(),dests=chooseBatchPlaces(places,batch.items),room=()=>Math.max(0,STANDBY_LIMIT-standbyRows.length);
+  const read=async row=>{
+    const {target,routes}=await seikaTarget(row.outbox,row.dest),plans=seikaPlans(row.outbox,target,row.dest,routes),counts={created:0,fields:0,confirm:0,route:routes.some(value=>!value)};
+    for(const plan of plans)if(plan){const one=planCounts(plan);for(const key of ['created','fields','confirm'])counts[key]+=one[key];}
+    row.routes=routes;row.counts=counts;
+  };
+  const rows=batch.items.map((outbox,index)=>({outbox,dest:dests[index],on:true}));
+  for(const row of rows){await read(row);const {created,fields,confirm,route}=row.counts;row.on=Boolean(created||fields||confirm||route);}
+  const body=()=>renderLinkMany({batch,places,rows,room:room()});
+  openDialog(`成果作成から届いたデータ（工事 ${rows.length}件）`,body(),async()=>{
+    const use=rows.filter(row=>row.on),twice=use.find((row,index)=>row.dest!=='new'&&use.some((other,at)=>at<index&&other.dest===row.dest));
+    if(twice)throw new Error('2つの工事を、写真帳の同じ工事へは入れられません。工事は混ぜないので、入れ先を分けてください。');
+    const added=use.filter(row=>row.dest==='new').length;if(added>room())throw new Error(`待機中に入れられるのは、あと ${room()}件です。チェックを外すか、「工事を切り替える」で待機中の工事を減らしてください。`);
+    if(use.some(row=>row.dest===project?.id))requireSavedNames();
+    const total=seikaTotal(),done=[],failed=[],wait=[];let parked=false;
+    const place=async(row,routes,choices)=>{const id=await placeSeika(row.outbox,row.dest,routes,choices,total);done.push([id,row.outbox.project.name]);if(id!==project?.id)parked=true;};
+    for(const [index,row] of use.entries()){
+      showProgress(`工事を入れています…（${index+1} / ${use.length}）`);
+      try{await read(row);if(row.counts.confirm||row.counts.route){wait.push(row);continue;}await place(row,row.routes,[]);}
+      catch(error){if(error.name==='AbortError')throw error;failed.push(`${row.outbox.project.name}：${error.message}`);}
+    }
+    const finish=async()=>{
+      const names=done.map(([,name])=>name).join('・'),acked=failed.length?true:await seikaLink.ack(batch.id,done.map(([id])=>id));
+      notify(done.length?`工事 ${done.length}件に成果作成のデータを入れました（${names}）。新しい点 ${total.created}・名前の変更 ${total.renamed}・値 ${total.fields}。${acked?'':'成果作成へ受け取ったことを知らせられませんでした。'}`:failed.length?'工事に入れられませんでした。':'新しく入れるものはありませんでした。');
+      for(const note of total.notes)notify(note,true);
+      for(const message of failed)notify(`入れられませんでした：${message}　「確かめる」からもう一度やり直せます。`,true);
+      if(parked)await standbyDialog();
+    };
+    const next=async index=>{
+      if(index>=wait.length){await finish();return;}
+      const row=wait[index];
+      await seikaDetailDialog({outbox:row.outbox,places:seikaPlaces(),dest:row.dest,step:{index:index+1,total:wait.length},submit:async({routes,choices})=>{await place(row,routes,choices);await next(index+1);}});
+    };
+    await next(0);
+  },'まとめて入れる');
+  $('editorForm').onchange=event=>{
+    const [,kind,at]=/^(siteDest|site)(\d+)$/.exec(event.target.name||'')||[];if(!kind)return;
+    const row=rows[Number(at)],value=event.target.value,checked=event.target.checked;
+    void run(async()=>{if(kind==='site')row.on=checked;else{row.dest=value;await read(row);row.on=true;}$('dialogBody').innerHTML=body();$('dialogError').hidden=true;});
   };
 }
 
@@ -329,6 +410,27 @@ async function replaceWork(next, files, nextBundleId = null, { keepTrial = false
 
 // ── 待機中の工事：何件か入れておき、写真を動かさずに切り替える ──
 async function refreshStandby(){standbyRows=storage?await storage.listStandby():[];}
+/** 工事を入れ替える時に、前の工事の画面と書きかけを消す（書きかけは先に保存してある）。 */
+function resetWorkView(){
+  sessionSaver.reset();revokeThumbnails();closePhotoDrawer();
+  for(const map of [nameDrafts,reportDrafts,boardDrafts])map.clear();
+  selectedTargetIds.clear();disclosureState.clear();organizeState=createOrganizeState();
+  Object.assign(outputState,{groupId:'__all__',useCase:'',selectedIds:new Set(),initialized:false});invalidateOutput();
+  mode='field';activeGroupId='__all__';activeTargetId='';activeRecordId='';useCaseFilter='';onlyMissing=false;activeCaptureSlot='';
+  pendingPaste=null;pendingCapture=null;initialProjectName='';initialRouteName='';initialMoreRoutes='';
+}
+/** 開いている工事を、書きかけも含めて待機中に入れ、工事を選ぶ最初の画面（ホーム）に戻る。 */
+async function parkToHome(){
+  if(!project)return;
+  if(!storage)throw new Error('一時保存を使えないため、工事を待機中に入れられません。作業ZIPを保存してください。');
+  if(pendingPhoto)throw new Error('未保存の写真があります。再試行か取消をしてからホームに戻ってください。');
+  showProgress('待機中に入れています…');
+  await sessionSaver.pause();
+  const name=project.name;await storage.park(sessionSnapshot(project));
+  resetWorkView();project=null;originals=new Map();bundleId=null;dirty=false;lastExportAt=null;
+  await refreshStandby();window.scrollTo(0,0);
+  notify(`「${name}」を待機中に入れて、ホームに戻りました。「この工事を開く」で続きから始められます。`);
+}
 /** 待機中の工事を開く。今の工事は、書きかけも含めて待機中に入る。 */
 async function switchProject(id){
   if(!storage)throw new Error('一時保存を使えないため、工事を切り替えられません。');
@@ -338,12 +440,7 @@ async function switchProject(id){
   // 開けることを確かめてから入れ替える（入れ替えの途中で失敗しても、どちらの工事も残る）。
   const saved=await storage.readStandby(id),restored=upgradeProject(saved.project);
   await storage.switchTo(id,project?sessionSnapshot(project):null);
-  sessionSaver.reset();revokeThumbnails();closePhotoDrawer();
-  for(const map of [nameDrafts,reportDrafts,boardDrafts])map.clear();
-  selectedTargetIds.clear();disclosureState.clear();organizeState=createOrganizeState();
-  Object.assign(outputState,{groupId:'__all__',useCase:'',selectedIds:new Set(),initialized:false});invalidateOutput();
-  mode='field';activeGroupId='__all__';activeTargetId='';activeRecordId='';useCaseFilter='';onlyMissing=false;activeCaptureSlot='';
-  pendingPaste=null;pendingCapture=null;initialProjectName='';initialRouteName='';initialMoreRoutes='';
+  resetWorkView();
   project=restored;originals=saved.originals;bundleId=saved.bundleId;dirty=true;lastExportAt=null;
   const resume=saved.session?restoreSession(saved.session):null;
   await refreshStandby();window.scrollTo(0,0);
@@ -1812,6 +1909,8 @@ function handleWorkspaceClick(event) {
     if(button.dataset.action==='resolve-names'){const id=nameDrafts.keys().next().value;if(!id)return;activeGroupId='__all__';useCaseFilter='';onlyMissing=false;activeTargetId=id;activeRecordId='';mode='organize';render();const input=document.querySelector(`[data-name-draft="${CSS.escape(id)}"]`),box=input?.closest('details');if(box)box.open=true;input?.scrollIntoView({block:'center'});input?.focus({preventScroll:true});return;}
     if(button.dataset.action==='discard-reports'){const ids=new Set(scopedRecords(project,activeGroupId,reportUseCase).map(c=>c.record.id));for(const key of reportDrafts.keys())if(ids.has(key.slice(0,key.indexOf(':'))))reportDrafts.delete(key);render();notify('表示中の調書の編集を取り消しました。他の範囲の下書きは残ります。');return;}
     if(button.dataset.action==='switch-project'){void run(standbyDialog);return;}
+  if(button.dataset.action==='park-home'){void run(parkToHome);return;}
+  if(button.dataset.action==='home-new-project'){$('initialProjectName')?.scrollIntoView({block:'center'});$('initialProjectName')?.focus({preventScroll:true});return;}
     if(handleStandbyButton(button))return;
     if (button.dataset.action === 'new') { newProjectDialog(); return; }
     if(button.dataset.action==='start-trial'){run(startTrial);return;}

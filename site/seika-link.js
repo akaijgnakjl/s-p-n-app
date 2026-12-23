@@ -18,7 +18,8 @@ export function createSeikaLink({ onChange = () => {}, getReport = () => null, g
   function mark(id, how, projectId = null) {
     const value = read(), entries = Object.entries({ ...(value.handled || {}), [id]: how }).slice(-50);
     value.handled = Object.fromEntries(entries);
-    if (how === 'applied' && projectId) value.applied = Object.fromEntries(Object.entries({ ...(value.applied || {}), [projectId]: { id, at: new Date().toISOString() } }).slice(-100));
+    const at = new Date().toISOString(), ids = [projectId].flat().filter(Boolean);
+    if (how === 'applied' && ids.length) value.applied = Object.fromEntries(Object.entries({ ...(value.applied || {}), ...Object.fromEntries(ids.map(item => [item, { id, at }])) }).slice(-100));
     write(value);
   }
   const state = () => ({ connected, app: hello?.app || '', ver: hello?.ver || '', pendingId: connected && hello?.outbox?.id && !handled(hello.outbox.id) ? hello.outbox.id : null });

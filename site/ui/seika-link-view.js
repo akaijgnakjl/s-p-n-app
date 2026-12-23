@@ -23,15 +23,15 @@ const bulkButtons = outbox => `<div class="ui-actions seika-bulk">${button('全�
  * 送られた中身の確認画面。入れる工事と路線を選び、路線ごとの違いを並べる。
  * places：入れられる工事 [{id,name,routes,open}]、dest：選んだ工事の id か 'new' か ''、routes：路線ごとに選んだ groupId か 'new' か ''。
  */
-export function renderLinkBatch({ outbox, places, dest, target, routes, plans }) {
+export function renderLinkBatch({ outbox, places, dest, target, routes, plans, step = null }) {
   const sentAt = outbox.sentAt && Number.isFinite(Date.parse(outbox.sentAt)) ? new Date(outbox.sentAt).toLocaleString('ja-JP') : '', many = outbox.parts.length > 1;
-  const intro = `<p class="hint keep">成果作成${outbox.from.site ? `（${esc(outbox.from.site)}）` : ''}から${sentAt ? ` ${esc(sentAt)} に` : ''}送られたデータです。${many ? `路線 ${outbox.parts.length}本（${esc(outbox.parts.map(part => part.route).join('・'))}）をまとめて入れます。` : ''}</p>`;
+  const intro = `${step ? `<h3 class="seika-route-title">確かめる工事 ${step.index} / ${step.total}：${esc(outbox.project.name)}</h3>` : ''}<p class="hint keep">成果作成${outbox.from.site ? `（${esc(outbox.from.site)}）` : ''}から${sentAt ? ` ${esc(sentAt)} に` : ''}送られたデータです。${many ? `路線 ${outbox.parts.length}本（${esc(outbox.parts.map(part => part.route).join('・'))}）をまとめて入れます。` : ''}</p>`;
   const options = [...(dest ? [] : [['', '入れる工事を選んでください']]), ...places.map(place => [place.id, `${place.open ? '開いている工事' : '待機中の工事'}：${place.name}`]), ['new', `新しい工事を作る：${outbox.project.name || outbox.from.site || '成果作成の工事'}`]];
   const chosen = places.find(place => place.id === dest);
   const note = !dest ? notice(`成果作成の工事「${outbox.project.name}」と同じ名前の工事が、この端末にありません。工事は混ぜないので、入れる先を選んでください。`, { tone: 'warning' })
     : dest === 'new' ? notice(`新しい工事を作ってから入れます。${places.some(place => place.open) ? '今開いている工事は、そのまま待機中に残ります。' : ''}`, { tone: 'info' })
       : !chosen?.open ? notice('待機中の工事に切り替えてから入れます。今開いている工事は、そのまま待機中に残ります。', { tone: 'info' }) : '';
-  const place = `<div class="dialog-fields seika-place">${selectField('入れる工事', optionItems(options, dest), { name: 'seikaDest', attrs: { required: true } })}</div>${note}`;
+  const place = step ? `<p class="notice">${dest === 'new' ? '新しい工事を作って待機中に入れます。' : `${chosen?.open ? '開いている工事' : '待機中の工事'}「${esc(chosen?.name ?? '')}」へ入れます。`}写真帳の値と違う所があるので、どちらを使うか確かめてください。</p>` : `<div class="dialog-fields seika-place">${selectField('入れる工事', optionItems(options, dest), { name: 'seikaDest', attrs: { required: true } })}</div>${note}`;
   if (!dest) return `${intro}${place}${button('今は入れない', { attrs: { 'data-seika-dismiss': outbox.id } })}`;
   const list = (target?.groups ?? []).filter(group => group.kind === '路線');
   const sections = outbox.parts.map((part, index) => {
@@ -42,6 +42,21 @@ export function renderLinkBatch({ outbox, places, dest, target, routes, plans })
     return many ? `<section class="seika-route"><h3 class="seika-route-title">路線：${esc(label)}${value === 'new' ? '（新しく作る）' : ''}</h3>${select}${body}</section>` : select + body;
   }).join('');
   return `${intro}${place}${bulkButtons(outbox)}${sections}<p class="dialog-note">空いている欄には成果作成の値が入ります（「新しく入る」）。成果作成で分からない値（空）は、写真帳の値をそのまま残します。</p>`;
+}
+
+/**
+ * 何件かの工事をまとめて送られた時の一覧。工事ごとに、入れるかどうかと入れ先を選ぶ。
+ * rows：[{ outbox, dest, on, counts }]。counts は路線を合わせた { created, fields, confirm }（入れる路線を選んでもらう時は route: true）。
+ */
+export function renderLinkMany({ batch, places, rows, room }) {
+  const sentAt = batch.sentAt && Number.isFinite(Date.parse(batch.sentAt)) ? new Date(batch.sentAt).toLocaleString('ja-JP') : '', on = rows.filter(row => row.on), added = on.filter(row => row.dest === 'new').length;
+  const card = (row, index) => {
+    const { created, fields, confirm, route } = row.counts, same = !created && !fields && !confirm && !route, name = row.outbox.project.name, labels = row.outbox.parts.map(part => part.route).filter(Boolean);
+    const options = [...places.map(place => [place.id, `${place.open ? '開いている工事' : '待機中の工事'}：${place.name}${place.routes.length ? `（${place.routes.join('・')}）` : ''}`]), ['new', '新しい工事を作る（待機中に入る）']];
+    const text = same ? 'もう同じものが入っています。' : [created ? `新しい点 ${created}` : '', fields ? `空いている欄に入る値 ${fields}` : '', route ? '入れる路線を選びます' : '', confirm ? `写真帳と違う所 ${confirm}` : ''].filter(Boolean).join('・');
+    return `<article class="standby-card seika-site${row.on ? '' : ' is-off'}"><div class="standby-text">${checkbox(name, { name: `site${index}`, checked: row.on })}<p>${esc(labels.length ? `路線：${labels.join('・')}` : '路線名なし')}</p><p>${esc(text)}</p>${confirm || route ? '<p class="standby-unsaved">このあと1件ずつ確かめます</p>' : ''}</div>${selectField('入れる工事', optionItems(options, row.dest), { name: `siteDest${index}` })}</article>`;
+  };
+  return `<p class="hint keep">成果作成から${sentAt ? ` ${esc(sentAt)} に` : ''}送られた、工事 ${rows.length}件のデータです。工事ごとに分けて入れます。混ざることはありません。</p>${added > room ? notice(`待機中に入れられるのは、あと ${room}件です。新しく作る工事が ${added}件あるので、チェックを外すか、待機中の工事を減らしてください。`, { tone: 'warning' }) : ''}<div class="standby-list">${rows.map(card).join('')}</div><p class="hint keep">今開いている工事は、開いたままです。チェックを外した工事は入れません（あとで入れる時は、成果作成からもう一度送ってください）。既知点は写真が要らないので入れません。</p><div class="ui-actions">${button('今は入れない', { attrs: { 'data-seika-dismiss': batch.id } })}</div>`;
 }
 
 /** 1つの路線の違いの一覧。batch の時は、共通の説明とまとめて選ぶボタンを出さない。 */

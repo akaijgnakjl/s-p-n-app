@@ -22,7 +22,7 @@ export function renderStandbyDialog({ open = null, rows = [] } = {}) {
 /** 何も開いていない最初の画面に出す一覧。 */
 export function renderStandbyPanel(rows = []) {
   if (!rows.length) return '';
-  return `<section class="panel standby-home">${panelHeading(`待機中の工事（${rows.length}件）`, { description: '押すと、前の続きから始めます。' })}<div class="standby-list">${rows.map(standbyCard).join('')}</div></section>`;
+  return `<section class="panel standby-home">${panelHeading(`待機中の工事（${rows.length}件）`, { description: '「この工事を開く」で、前の続きから始めます。', actions: button('＋ 新しい工事を作る', { variant: 'primary', attrs: { 'data-action': 'home-new-project' } }) })}<div class="standby-list">${rows.map(standbyCard).join('')}</div></section>`;
 }
 /** 待機中の工事を消す前の確認。 */
 export function renderStandbyRemove(row, { handed = false } = {}) {

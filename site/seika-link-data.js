@@ -56,6 +56,39 @@ export function readOutbox(raw) {
   };
 }
 
+/** 何件かの工事をまとめて送られた中身（取り決め 2）を、工事ごとの中身（readOutbox と同じ形）に分ける。1件だけの形（取り決め 1）は null。 */
+export function readOutboxBatch(raw) {
+  if (!object(raw) || raw.protocol !== 2) return null;
+  if (!Array.isArray(raw.projects) || !raw.projects.length || raw.projects.length > 30 || raw.projects.some(item => !object(item))) fail('成果作成から送られた工事の一覧が正しくありません。');
+  const items = raw.projects.map(item => readOutbox({ protocol: 1, id: raw.id, sentAt: raw.sentAt, from: { ...(object(raw.from) ? raw.from : {}), site: item.name }, project: { name: item.name, route: item.route, section: item.section }, benches: item.benches, controls: item.controls, routes: item.routes }));
+  if (items.some(item => !item.project.name)) fail('成果作成から送られた中に、工事名の無い工事があります。');
+  const names = items.map(item => [item.project.name, ...item.parts.map(part => part.route)].map(key).join('|'));
+  if (new Set(names).size !== names.length) fail('成果作成から、同じ工事名・路線名の工事が2つ送られています。');
+  return { id: items[0].id, sentAt: items[0].sentAt, from: { ...items[0].from, site: str(raw.from?.site, '現場名', 300) }, items };
+}
+/**
+ * まとめて入れる時の、工事ごとの入れ先（工事の id か 'new'）。工事名が同じで、送られた路線があるか、まだ路線の無い工事だけ。
+ * 同じ工事名でも路線が違えば別の工事とみなして新しく作る（道路維持のように、工事名が同じで路線だけ違う現場があるため）。同じ入れ先は2回使わない。
+ */
+export function chooseBatchPlaces(places, items) {
+  const used = new Set();
+  return items.map(item => {
+    const free = places.filter(place => !used.has(place.id) && key(place.name) === key(item.project.name) && (!place.routes.length || item.parts.some(part => part.route ? place.routes.some(route => key(route) === key(part.route)) : place.routes.length === 1)));
+    const found = chooseLinkProject(free, item); if (found) used.add(found.id);
+    return found?.id ?? 'new';
+  });
+}
+/** 違いの一覧の数。既知点は初めから入れないので数えない。confirm … 選んでもらう違い（0 なら、聞かずに入れてよい）。 */
+export function planCounts(plan) {
+  const items = [...plan.benches, ...plan.controls.filter(item => !item.known)], skip = plan.controls.filter(item => item.known).map(item => `${item.key}:`);
+  return {
+    created: items.filter(item => item.isNew).length,
+    fields: items.filter(item => !item.isNew).reduce((sum, item) => sum + item.rows.filter(row => row.state === 'new').length, 0) + plan.section.rows.filter(row => row.state === 'new').length,
+    confirm: choiceIds(plan).filter(id => !skip.some(head => id.startsWith(head))).length,
+    conflicts: items.filter(item => item.nameConflict).map(item => `「${item.photoName}」の点名は変えませんでした（「${item.nameConflict}」が別にあるため）`),
+  };
+}
+
 /**
  * 入れる先の工事を選ぶ。places は [{id, name, routes:[路線名], open}]。工事名が同じもののうち、送られた路線を多く持つ方。
  * 同じなら開いている工事。工事名が合うものが無ければ null（選んでもらう）。送られた工事名が空なら、開いている工事。
