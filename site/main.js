@@ -1449,7 +1449,7 @@ const transferView=createTransferView({baseURL:pairURL,autoReceive:Boolean(desk)
   },
   openReceived:(file,id)=>run(async()=>{if(desk){await desk.receive([{file,received:id}]);return;}showProgress('受け取った工事を確認中…');await refreshStandby();const data=await cancellable(signal=>importWorkPackage(file,{onProgress:showProgress,validateImage,signal}));transferView.hide();showImportReview(data,(asTrial,opened)=>{if(!asTrial&&opened)dirty=true;if(asTrial||!storage)transferView.keep(id);else transferView.opened(id);});}),
   openMany:files=>run(async()=>{if(!desk)transferView.hide();await receiveMany(files.map(([id,file])=>({file,received:id})));}),
-  saveFile:download,notify,isBusy:()=>busy,onOpened:id=>{desk?.handed(id);if(sentKeys.has(id)){handedStore.add(sentKeys.get(id));if(!desk)askHanded();}},
+  saveFile:download,notify,isBusy:()=>busy,onLinked:on=>desk?.phoneLinked(on),onOpened:id=>{desk?.handed(id);if(sentKeys.has(id)){handedStore.add(sentKeys.get(id));if(!desk)askHanded();}},
 });
 $('transferStatus').onclick=()=>transferView.show();
 $('openTransfer').onclick=$('openTransferQuick').onclick=()=>{$('workMenu').open=false;transferView.show();};

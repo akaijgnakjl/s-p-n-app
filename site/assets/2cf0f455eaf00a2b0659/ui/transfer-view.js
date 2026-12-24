@@ -14,7 +14,7 @@ export function transferDialogFrame() {
     <section id="transferGuest" hidden><p id="transferGuestText" class="hint keep">PC の測量フォトノートで「スマホとつなぐ」を押すと、QR が出ます。それを読みます。スマホどうしで渡す時は、片方で「この端末で QR を出す」を押し、もう片方で読みます。</p><video id="transferVideo" playsinline muted hidden></video>
       ${actions(button('QR を読む', { id: 'transferScan', variant: 'primary' }) + button('カメラを閉じる', { id: 'transferScanStop', attrs: { hidden: true } }))}<p id="transferScanError" class="field-error" role="alert" hidden></p></section>
     <section id="transferHelp" class="transfer-help" hidden><strong>つながらないとき</strong><ul><li>スマホが Wi-Fi につながっているか（モバイル通信ではつながりません）。</li><li>来客用の Wi-Fi ではないか（端末どうしの通信を止めていることがあります）。</li><li>両方の画面を開いたままにしているか。</li></ul></section>
-    <section id="transferSendBox" hidden><label id="transferFindBox" class="transfer-find" hidden><span class="ui-field-label">送る工事を探す</span><input type="search" id="transferFind" placeholder="工事名など"></label><div id="transferPick" class="transfer-pick"></div>${button('ほかの工事も出す', { id: 'transferMore', variant: 'subtle', attrs: { hidden: true } })}${actions(button('この工事を送る', { id: 'transferSend', variant: 'primary' }))}<p id="transferSendText" class="hint keep"></p></section>
+    <section id="transferSendBox" hidden><label id="transferFindBox" class="transfer-find" hidden><span class="ui-field-label">送る工事を探す</span><input type="search" id="transferFind" placeholder="工事名など"></label><div id="transferPick" class="transfer-pick"></div><p id="transferPickNone" class="hint keep" hidden>これから撮影する工事はありません。</p>${button('ほかの工事も出す', { id: 'transferMore', variant: 'subtle', attrs: { hidden: true } })}<label id="transferDoneBox" class="checkbox" hidden><input type="checkbox" id="transferDone"><span id="transferDoneText"></span></label>${actions(button('この工事を送る', { id: 'transferSend', variant: 'primary' }))}<p id="transferSendText" class="hint keep"></p></section>
     <div id="transferAll" class="transfer-all" hidden>${actions(button('受け取った工事をまとめて入れる', { id: 'transferOpenAll', variant: 'primary' }))}<p class="hint keep">この端末に無い工事は待機中に入ります。同じ工事がある時だけ、どちらを使うかを聞きます。</p></div>
     <div id="transferJobs" class="transfer-jobs"></div>
     ${disclosure('つながりの記録', '<p class="hint keep">うまくいかなかったときは、この内容を写して知らせてください（工事名・写真名は入りません）。</p><pre id="transferLog"></pre>', { id: 'transferLogBox', kind: 'compact' })}
@@ -38,7 +38,7 @@ export function transferReadiness({ trial, handed, targets, slots, taken, auto =
  * build(id)：その工事の作業ZIP {blob, filename} を作る（失敗は例外）。openMany([[id, file]])：受け取った何件かをまとめて入れる。
  * openReceived(file, id)：受け取った作業ZIPを確かめて「読み込む作業の確認」を出す（今の工事を黙って置き換えない）。
  */
-export function createTransferView({ getProjects, build, openReceived, openMany, saveFile, notify, isBusy, onOpened = () => {}, baseURL, autoReceive = false }) {
+export function createTransferView({ getProjects, build, openReceived, openMany, saveFile, notify, isBusy, onOpened = () => {}, onLinked = () => {}, baseURL, autoReceive = false }) {
   const $ = id => document.getElementById(id), dialog = $('transferDialog');
   const phone = () => matchMedia('(pointer:coarse)').matches && Math.min(screen.width, screen.height) < 820;
   const received = new Map(); let reader = null, reading = 0, shownURL = '', frame = 0, building = false, wasLinked = false, side = 'guest';
@@ -63,6 +63,7 @@ export function createTransferView({ getProjects, build, openReceived, openMany,
   function schedule() { if (!frame) frame = requestAnimationFrame(() => { frame = 0; render(); }); }
   const show = (id, on) => { $(id).hidden = !on; };
   function render() {
+    if (state.linked !== wasLinked) onLinked(state.linked);
     if (state.linked && !wasLinked) { stopReading(); notify('つながりました。送る側の端末で「送る」を押してください。'); } wasLinked = state.linked;
     const pill = $('transferStatus'); if (pill) { pill.hidden = !state.role || dialog.open; pill.textContent = transfer.busy ? '受け渡し中' : state.linked ? 'つながり中' : 'つながり待ち'; }
     if (!dialog.open) return;
@@ -81,16 +82,19 @@ export function createTransferView({ getProjects, build, openReceived, openMany,
   const picked = project => pickable(project) && (picks.get(project.id) ?? transferReadiness(project).ready);
   const lineOf = project => `${project.routes > 1 ? `路線 ${project.routes}本・` : ''}写真 ${project.photos}枚・${project.size}`;
   function renderSend() {
-    const projects = getProjects(), chosen = projects.filter(picked), send = $('transferSend'), working = building || transfer.busy, only = projects.length === 1 ? projects[0] : null;
+    const projects = getProjects(), chosen = projects.filter(picked), send = $('transferSend'), working = building || transfer.busy, only = projects.length === 1 && !projects[0].finished ? projects[0] : null;
     const off = !(only ? pickable(only) : chosen.length) || working;
     send.toggleAttribute('data-unavailable', off); if (off) send.dataset.unavailable = 'true'; send.disabled = off || isBusy();
     send.textContent = building ? '送る準備をしています…' : only ? 'この工事を送る' : `チェックした工事を送る（${chosen.length}件）`;
     $('transferSendText').textContent = !projects.length ? 'この端末には工事がありません。相手の端末から送ってください。' : only?.trial ? 'お試しのままでは送れません。「本番の工事にする」を押してから送ってください。' : `${only ? `「${only.name}」（${lineOf(only)}）を送ります。` : (projects.some(project => project.auto === false) ? '送る工事にチェックを付けてください。' : '準備ができている工事（撮影前・撮影済み）に、初めからチェックが付いています。') + '工事ごとに分けたまま、順番に送ります。'}送り終わるまで、両方の画面を開いたままにしてください。途中で切れても、続きから送ります。`;
     // 工事が多い時：選んだものは必ず上に出し、残りは探すか「ほかの工事も出す」で出す。
-    const many = projects.length > FEW, words = many ? $('transferFind').value.normalize('NFKC').toLowerCase().split(/\s+/).filter(Boolean) : [];
-    const others = projects.filter(project => !picked(project)).filter(project => { const hay = (project.search || project.name).normalize('NFKC').toLowerCase(); return words.every(word => hay.includes(word)); });
+    // 撮影が終わった工事（finished）は、撮り直しの時だけ出す。選んである分は隠さない。
+    const finished = projects.filter(project => project.finished && !picked(project)), shown = projects.filter(project => !project.finished || picked(project) || $('transferDone').checked);
+    show('transferDoneBox', finished.length > 0 || $('transferDone').checked); $('transferDoneText').textContent = `撮影が終わった工事も出す（撮り直し用・${finished.length}件）`; show('transferPickNone', projects.length > 0 && !shown.length);
+    const many = shown.length > FEW, words = many ? $('transferFind').value.normalize('NFKC').toLowerCase().split(/\s+/).filter(Boolean) : [];
+    const others = shown.filter(project => !picked(project)).filter(project => { const hay = (project.search || project.name).normalize('NFKC').toLowerCase(); return words.every(word => hay.includes(word)); });
     if (many) others.sort((a, b) => Number(Boolean(b.open)) - Number(Boolean(a.open)) || Number(Boolean(b.mine)) - Number(Boolean(a.mine)));
-    const room = !many ? Infinity : words.length ? Math.max(limit, MORE) : limit, list = many ? [...chosen, ...others.slice(0, room)] : projects, rest = many ? Math.max(0, others.length - room) : 0;
+    const room = !many ? Infinity : words.length ? Math.max(limit, MORE) : limit, list = many ? [...chosen, ...others.slice(0, room)] : shown, rest = many ? Math.max(0, others.length - room) : 0;
     show('transferFindBox', many); show('transferMore', rest > 0); $('transferMore').textContent = `ほかの工事も出す（あと ${rest}件）`;
     const box = $('transferPick'), key = JSON.stringify([only ? [] : list.map(project => [project, picked(project)]), working]); if (key === pickKey) return; pickKey = key;
     box.innerHTML = only || !projects.length ? '' : list.map(project => checkbox(`${project.name}（${project.open ? '開いている' : project.place || '待機中'}）`, { checked: picked(project), attrs: { 'data-transfer-pick': project.id, disabled: working || !pickable(project) }, description: project.trial ? 'お試しのままでは送れません' : `${transferReadiness(project).label}・${lineOf(project)}${project.handed ? '・渡し済み' : ''}${project.drafts ? `・書きかけ ${project.drafts}件は入りません（開くと送れます）` : ''}` })).join('');
@@ -130,12 +134,13 @@ export function createTransferView({ getProjects, build, openReceived, openMany,
   $('transferCut').onclick = () => { if (!confirmStop()) return; side = phone() ? 'guest' : 'host'; transfer.close(); dialog.close(); notify('つながりを切りました。'); };
   $('transferPick').onchange = event => { const id = event.target.dataset?.transferPick; if (!id) return; picks.set(id, event.target.checked); renderSend(); };
   $('transferFind').oninput = () => { limit = SHOW; renderSend(); };
+  $('transferDone').onchange = () => { limit = SHOW; renderSend(); };
   $('transferMore').onclick = () => { limit += MORE; renderSend(); };
   // 1件ずつ作って送る（全部を一度に作ると、スマホの記憶が足りなくなるため）。
   const finished = job => job.state === 'done' || job.state === 'failed';
   const ended = id => new Promise(resolve => { const look = () => { const job = state.jobs.find(item => item.id === id); if (!job || finished(job)) resolve(job?.state === 'done'); else waiting = setTimeout(look, 250); }; look(); });
   $('transferSend').onclick = async () => {
-    if (building || transfer.busy) return; const projects = getProjects(), list = projects.length === 1 ? projects.filter(pickable) : projects.filter(picked); if (!list.length) return;
+    if (building || transfer.busy) return; const projects = getProjects(), list = projects.length === 1 && !projects[0].finished ? projects.filter(pickable) : projects.filter(picked); if (!list.length) return;
     building = true; render(); let sent = 0;
     try {
       for (const [index, project] of list.entries()) {
