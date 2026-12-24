@@ -51,7 +51,7 @@ export function readOutbox(raw) {
   const parts = sent.map(({ route, section: partSection, benches, controls }) => ({ route, outbox: { id: raw.id, project: { name, route, section: partSection }, benches, controls } }));
   return {
     id: raw.id, sentAt: str(raw.sentAt, '送った日時', 40),
-    from: { app: str(raw.from?.app, 'アプリ名', 100), ver: str(raw.from?.ver, '版', 30), site: str(raw.from?.site, '現場名', 300) },
+    from: { app: str(raw.from?.app, 'アプリ名', 100), ver: str(raw.from?.ver, '版', 30), site: str(raw.from?.site, '現場名', 300), pj: str(raw.from?.pj, '現場の番号', 80), rt: sent.length === 1 ? str(routes[0]?.rt ?? project.rt, '路線の番号', 80) : '' },
     ...parts[0].outbox, parts,
   };
 }
@@ -60,7 +60,7 @@ export function readOutbox(raw) {
 export function readOutboxBatch(raw) {
   if (!object(raw) || raw.protocol !== 2) return null;
   if (!Array.isArray(raw.projects) || !raw.projects.length || raw.projects.length > 30 || raw.projects.some(item => !object(item))) fail('成果作成から送られた工事の一覧が正しくありません。');
-  const items = raw.projects.map(item => readOutbox({ protocol: 1, id: raw.id, sentAt: raw.sentAt, from: { ...(object(raw.from) ? raw.from : {}), site: item.name }, project: { name: item.name, route: item.route, section: item.section }, benches: item.benches, controls: item.controls, routes: item.routes }));
+  const items = raw.projects.map(item => readOutbox({ protocol: 1, id: raw.id, sentAt: raw.sentAt, from: { ...(object(raw.from) ? raw.from : {}), site: item.name, pj: item.pj }, project: { rt: item.rt, name: item.name, route: item.route, section: item.section }, benches: item.benches, controls: item.controls, routes: item.routes }));
   if (items.some(item => !item.project.name)) fail('成果作成から送られた中に、工事名の無い工事があります。');
   const names = items.map(item => [item.project.name, ...item.parts.map(part => part.route)].map(key).join('|'));
   if (new Set(names).size !== names.length) fail('成果作成から、同じ工事名・路線名の工事が2つ送られています。');

@@ -28,13 +28,13 @@ import {createSessionSaver} from './session-save.js';
 import {detailHero,detailSection,renderDateDetails,photoTimeline,photoPagination} from './ui/photo-detail.js';
 import {renderTargetPicker,renderTargetTabs,renderPhotoSlot,renderBoardPanel,renderHistoryPanel,renderCaptureProgress,renderBoardChoices,renderTargetNavigation,renderTSReading} from './ui/field-view.js';
 import {createTransferView} from './ui/transfer-view.js';
-import {renderStandbyDialog,renderStandbyRemove,renderReceiveConflicts} from './ui/standby-view.js';
+import {renderStandbyDialog,renderStandbyRemove,renderReceiveConflicts,renderHandedRemove} from './ui/standby-view.js';
 import {parsePairLink} from './transfer/link.js';
-import {renderProjectHeader,renderCapacity,renderPhotoSize,renderWorkDate,renderInitialView,renderProjectSetupFields,renderHandoff,renderFinishWork,saveStatus,shareStatus} from './ui/project-view.js';
+import {renderProjectHeader,renderCapacity,renderPhotoSize,renderWorkDate,renderInitialView,renderProjectSetupFields,renderHandoff,renderFinishWork} from './ui/project-view.js';
 import {mountAppShell} from './ui/shell.js';
 import {createSeikaLink,isPC} from './seika-link.js';
-import {createShareMemory,listShared,loadFolder,readShared,saveFolder,saveShared,shareError} from './share-folder.js';
-import {renderShareBody,renderShareConflict,renderShareHome,renderShareReplace,renderShareSetup,shareSavedLabel} from './ui/share-view.js';
+import {createDesk,linkFetch,pairURL} from './desk.js';
+import {createHandedStore} from './handed.js';
 import {readOutbox,readOutboxBatch,chooseBatchPlaces,planCounts,buildLinkPlan,applyLinkPlan,buildReport,chooseLinkProject,chooseLinkRoute} from './seika-link-data.js';
 import {renderLinkBatch,renderLinkMany} from './ui/seika-link-view.js';
 import {renderGuide} from './ui/guide.js';
@@ -115,12 +115,12 @@ let resumeSaveState = {state:'idle',error:null};
 const sessionSaver=createSessionSaver({
   read:()=>project&&storage&&!busy&&!restoringSession?{projectId:project.id,session:sessionSnapshot(project)}:null,
   write:({projectId,session})=>storage.saveSession(projectId,session),
-  onStatus:value=>{if(value.state==='saved')seikaLink.projectChanged(seikaKey());if(value.state==='pending'&&resumeSaveState.state==='failed')return;resumeSaveState=value;renderResumeStatus();paintShareHeader();},
+  onStatus:value=>{if(value.state==='saved')seikaLink.projectChanged(seikaKey());if(value.state==='pending'&&resumeSaveState.state==='failed')return;resumeSaveState=value;renderResumeStatus();desk?.paintHeader();},
 });
 
 // 成果作成（測量管理システムEX）との連携。この PC の 127.0.0.1 だけにつなぎ、EX が閉じていれば何もしない。
 const seikaKey=()=>project?`${project.id}:${project.updatedAt}`:'';
-const seikaLink=createSeikaLink({
+const seikaLink=createSeikaLink({fetchImpl:linkFetch,
   onChange:renderSeikaLink,getKey:seikaKey,
   getReport:()=>buildReport(project,{appVersion:document.querySelector('meta[name="app-version"]')?.content||project?.appVersion||'',groupId:activeGroupId==='__all__'?null:activeGroupId||null,lastApplied:seikaLink.lastApplied(project?.id)}),
 });
@@ -133,10 +133,12 @@ const seikaGroupId=()=>activeGroupId==='__all__'?null:activeGroupId||null;
 /** 入れられる工事（開いている工事と待機中の工事）。お試しには入れない。 */
 function seikaPlaces(){
   const openable=project&&!isTrialMode()?[{id:project.id,name:project.name,routes:project.groups.filter(g=>g.kind==='路線').map(g=>g.name),open:true}]:[];
-  return [...openable,...standbyRows.filter(row=>!row.trial&&row.id!==project?.id)];
+  const places=[...openable,...standbyRows.filter(row=>!row.trial&&row.id!==project?.id)];
+  return desk?desk.places(places):places;
 }
 /** 入れ先の工事の中身と、送られた路線ごとの入れ先（groupId・'new'・''＝選んでもらう）。 */
 async function seikaTarget(outbox,dest){
+  await desk?.ensureLocal(dest);
   const target=dest===project?.id?project:dest&&dest!=='new'?upgradeProject((await storage.readStandby(dest)).project):null;
   return {target,routes:outbox.parts.map(part=>dest?chooseLinkRoute(target,part.route,dest===project?.id?seikaGroupId():null):'')};
 }
@@ -180,14 +182,14 @@ async function openSeikaOutbox(){
   // 入れる先：開いている工事・待機中の工事・新しい工事。工事名と路線名が合うものを初めに選ぶ（合わなければ選んでもらう）。
   const places=seikaPlaces(),dest=chooseLinkProject(places,outbox)?.id??(places.length?'':'new');
   await seikaDetailDialog({outbox,places,dest,submit:async({dest,routes,choices})=>{
-    if(dest===project?.id)requireSavedNames();
+    if(dest===project?.id)requireSavedNames();else desk?.requireHome();
     const created=dest==='new';let moved='';
     if(created){await startNewProject(outbox.project.name||outbox.from.site||'成果作成の工事',outbox.parts[0].route||'路線',dateToday(),{keepTrial:true});moved='新しい工事を作りました。';}
-    else if(dest!==project?.id){await switchProject(dest);moved=`待機中の「${project.name}」に切り替えました。`;}
+    else if(dest!==project?.id){await switchProject(dest);moved=desk?`「${project.name}」を開きました。`:`待機中の「${project.name}」に切り替えました。`;}
     // 開いている間に工事が変わっていても、今の工事で比べ直してから入れる。
     const total=seikaTotal();
     await mutate(next=>applySeikaParts(next,outbox,routes,choices,total,created));
-    const acked=await seikaLink.ack(outbox.id,project.id);
+    const acked=await seikaLink.ack(outbox.id,project.id);await desk?.linked(project.id,outbox.from);
     notify(`${moved}成果作成のデータを入れました（${outbox.parts.length>1?`路線 ${outbox.parts.length}本・`:''}新しい点 ${total.created}・名前の変更 ${total.renamed}・値 ${total.fields}${total.section?'・施工区間':''}${total.notNeeded?`・既知点を撮影不要で ${total.notNeeded}`:''}）。${acked?'':'成果作成へ受け取ったことを知らせられませんでした。'}`);
     for(const note of total.notes)notify(note,true);
   }});
@@ -235,7 +237,7 @@ async function openSeikaBatch(batch){
     const added=use.filter(row=>row.dest==='new').length;if(added>room())throw new Error(`待機中に入れられるのは、あと ${room()}件です。チェックを外すか、「工事を切り替える」で待機中の工事を減らしてください。`);
     if(use.some(row=>row.dest===project?.id))requireSavedNames();
     const total=seikaTotal(),done=[],failed=[],wait=[];let parked=false;
-    const place=async(row,routes,choices)=>{const id=await placeSeika(row.outbox,row.dest,routes,choices,total);done.push([id,row.outbox.project.name]);if(id!==project?.id)parked=true;};
+    const place=async(row,routes,choices)=>{const id=await placeSeika(row.outbox,row.dest,routes,choices,total);done.push([id,row.outbox.project.name,row.outbox.from]);if(id!==project?.id)parked=true;};
     for(const [index,row] of use.entries()){
       showProgress(`工事を入れています…（${index+1} / ${use.length}）`);
       try{await read(row);if(row.counts.confirm||row.counts.route){wait.push(row);continue;}await place(row,row.routes,[]);}
@@ -246,7 +248,7 @@ async function openSeikaBatch(batch){
       notify(done.length?`工事 ${done.length}件に成果作成のデータを入れました（${names}）。新しい点 ${total.created}・名前の変更 ${total.renamed}・値 ${total.fields}。${acked?'':'成果作成へ受け取ったことを知らせられませんでした。'}`:failed.length?'工事に入れられませんでした。':'新しく入れるものはありませんでした。');
       for(const note of total.notes)notify(note,true);
       for(const message of failed)notify(`入れられませんでした：${message}　「確かめる」からもう一度やり直せます。`,true);
-      if(parked)await standbyDialog();
+      if(desk)await desk.placed(done.map(([id,,from])=>[id,from]));else if(parked)await standbyDialog();
     };
     const next=async index=>{
       if(index>=wait.length){await finish();return;}
@@ -262,149 +264,18 @@ async function openSeikaBatch(batch){
   };
 }
 
-// ── 共有フォルダー（PC だけ）：工事を写真ごと保存し、ほかの PC から続きを開く。工事は混ぜない ──
-const shareMemory=createShareMemory();
-const share={folder:null,status:'none',rows:[],loading:false,message:'',query:'',token:0};
-const shareUsable=()=>Boolean(storage&&typeof window.showDirectoryPicker==='function'&&isPC());
-const timestampShort=value=>new Date(value).toLocaleString('ja-JP',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
-/** この端末にある同じ工事（開いている・待機中）。 */
-function shareMine(id){
-  if(project?.id===id)return {place:'open',...openRow(),updatedAt:project.updatedAt};
-  const row=standbyRows.find(item=>item.id===id);return row?{place:'standby',...row}:null;
-}
-/** この端末の方に、updatedAt の時の中身からの変更があるか。 */
-const shareChanged=(mine,updatedAt)=>mine.drafts>0||mine.updatedAt!==updatedAt;
-function shareRowState(row){
-  const mine=shareMine(row.id);if(!mine)return {...row,place:'',local:''};
-  if(!shareChanged(mine,row.updatedAt))return {...row,place:mine.place,local:'same'};
-  const base=shareMemory.base(row.id),changed=shareChanged(mine,base?.updatedAt),newer=base?.rev!==row.rev;
-  return {...row,place:mine.place,local:changed&&newer?'both':newer?'newer':'changed'};
-}
-const shareView=()=>shareUsable()?{status:share.status,folder:share.folder?.name||'',rows:share.rows.map(shareRowState),loading:share.loading,message:share.message,query:share.query}:null;
-function shareHeader(){
-  if(!shareUsable())return null;
-  const base=project&&shareMemory.base(project.id);if(!base)return {state:'none',label:''};
-  return {state:draftCounts()||base.updatedAt!==project.updatedAt?'changed':'saved',label:timestampShort(base.savedAt)};
-}
-/** 見出しの「共有に保存」の様子だけを書き直す（下書きを打つたびに画面を作り直さないため）。 */
-function paintShareHeader(){
-  const target=document.querySelector('.share-save'),state=target&&project?shareHeader():null;if(!state)return;
-  target.classList.toggle('is-changed',state.state==='changed');target.querySelector('small').textContent=shareStatus(state);
-  const status=document.querySelector('[data-save-status]');if(status)status.textContent=saveStatus({share:state,zipDirty:dirty});
-}
-/** 今の中身のまま共有に保存してあるか（終了・待機中から消す時に、作業ZIPの代わりになる）。 */
-const isShared=(id,updatedAt,drafts)=>shareUsable()&&!drafts&&shareMemory.base(id)?.updatedAt===updatedAt;
-/** 一覧の欄だけを書き直す（入力中の工事名などは消さない）。 */
-function paintShare(){
-  const view=shareView();if(!view)return;
-  const typing=document.activeElement?.dataset?.shareSearch!==undefined?document.activeElement.selectionStart:null;
-  const home=document.querySelector('#app .share-home');if(home)home.outerHTML=renderShareHome(view);
-  const body=document.querySelector('#dialogBody [data-share-body]');if(body)body.innerHTML=renderShareBody(view);
-  if(!home&&!body)return;
-  filterShare();updateDisabled();
-  if(typing!==null){const input=document.querySelector(body?'#dialogBody [data-share-search]':'#app [data-share-search]');input?.focus({preventScroll:true});input?.setSelectionRange(typing,typing);}
-}
-function filterShare(){
-  const query=share.query.normalize('NFKC').toLowerCase().trim();
-  for(const body of document.querySelectorAll('[data-share-body]')){
-    let shown=0;const cards=body.querySelectorAll('[data-share-name]');
-    for(const card of cards){card.hidden=!card.dataset.shareName.includes(query);if(!card.hidden)shown++;}
-    const empty=body.querySelector('[data-share-empty]');if(empty)empty.hidden=shown>0||!cards.length;
-  }
-}
-/** 一覧を読み直す。画面は止めない（共有が遅い・つながらない時も、ほかの操作はできる）。 */
-async function refreshShare(){
-  if(!shareUsable()||!share.folder||share.status==='prompt'||share.status==='none')return;
-  const token=++share.token,folder=share.folder;share.loading=true;paintShare();
-  let rows=null,failure=null;try{rows=await listShared(folder);}catch(error){failure=error;}
-  if(token!==share.token)return;
-  share.loading=false;
-  if(failure){share.status=failure.cause?.name==='NotAllowedError'?'prompt':'error';share.message=failure.message;share.rows=[];}
-  else{share.status='ready';share.message='';share.rows=rows;}
-  paintShare();
-}
-async function startShare(){
-  if(!shareUsable())return;
-  try{share.folder=await loadFolder()||null;if(share.folder)share.status=(await share.folder.queryPermission?.({mode:'readwrite'})??'granted')==='granted'?'ready':'prompt';}
-  catch{share.folder=null;share.status='none';}
-  paintShare();void refreshShare();
-}
-/** 許可を聞く。ボタンを押した直後に呼ぶこと（ブラウザーの決まり）。 */
-async function connectShare(){
-  let state;try{state=await share.folder.requestPermission?.({mode:'readwrite'})??'granted';}catch(error){throw shareError(error);}
-  if(state!=='granted'){share.status='prompt';paintShare();throw new Error('共有フォルダーを使う許可がありませんでした。もう一度押して「許可」を選んでください。');}
-  share.status='ready';
-}
-function shareSetupDialog(after=null){
-  openDialog('共有フォルダーを選ぶ',renderShareSetup({by:shareMemory.by,folder:share.folder?.name||''}),async data=>{
-    const by=String(data.get('by')||'').trim();if(!by)throw new Error('保存する人の名前を入れてください。');
-    let folder;try{folder=await window.showDirectoryPicker({id:'spn-share',mode:'readwrite'});}
-    catch(error){if(error.name==='AbortError')throw new Error('フォルダーが選ばれていません。もう一度「フォルダーを選ぶ」を押してください。');throw shareError(error);}
-    shareMemory.by=by;share.folder=folder;share.status='ready';share.rows=[];share.query='';
-    try{await saveFolder(folder);}catch{notify('選んだフォルダーを覚えられませんでした。次に開いた時に、もう一度選んでください。',true);}
-    if(after)await after();else notify(`共有フォルダー「${folder.name}」を使います。工事を開いて「共有に保存」を押すと、保存できます。`);
-    void refreshShare();
-  },'フォルダーを選ぶ');
-}
-const shareBytes=label=>(done,total)=>showProgress(`${label}（${bytesLabel(done)} / ${bytesLabel(total)}）`);
-async function saveToShare(overRev=''){
-  if(!project)return;
-  if(isTrialMode()){convertTrialDialog('お試しのままでは共有に保存できません。残す場合は工事名を決めて本番の工事にしてください。');return;}
-  if(pendingPhoto)throw new Error('未保存の写真があります。再試行か取消をしてから保存してください。');
-  if(!share.folder||!shareMemory.by){shareSetupDialog(()=>saveToShare());return;}
-  await connectShare();
-  const made=await makePackage(),mine=openRow(),info={id:project.id,name:project.name,routes:mine.routes,workDate:mine.workDate,targets:project.targets.length,photos:mine.photos,bytes:mine.bytes,slots:mine.slots,taken:mine.taken,updatedAt:project.updatedAt};
-  const result=await cancellable(signal=>saveShared(share.folder,{info,blob:made.blob,by:shareMemory.by,baseRev:shareMemory.base(project.id)?.rev||'',overRev,signal,onProgress:shareBytes('共有に保存中…')}));
-  if(result.conflict){shareConflictDialog(result.conflict,{...mine,updatedAt:project.updatedAt});return;}
-  shareMemory.setBase(project.id,{rev:result.info.rev,updatedAt:project.updatedAt,savedAt:result.info.savedAt});
-  const issue=await markPackageSaved(made);
-  notify(`「${project.name}」を共有に保存しました（写真 ${mine.photos}枚）。${issue}`,Boolean(issue));void refreshShare();
-}
-function shareConflictDialog(theirs,mine){
-  openDialog('共有の方が変わっています',renderShareConflict({mine,theirs}),async data=>{
-    const choice=data.get('choice');if(choice!=='mine'&&choice!=='theirs')throw new Error('どうするかを選んでください。');
-    if(data.get('confirmed')!=='on')throw new Error('確認のチェックを入れてください。');
-    if(choice==='mine')await saveToShare(theirs.rev);else await takeShared(theirs.id);
-  },'決定');
-}
-/** 共有の工事を開く。この端末の同じ工事に、共有へ保存していない変更がある時だけ先に聞く。 */
-async function openShared(id){
-  await connectShare();await refreshStandby();
-  const row=share.rows.find(item=>item.id===id);if(!row)throw new Error('共有にこの工事がありません。「新しくする」を押してください。');
-  const state=shareRowState(row),mine=shareMine(id);
-  if(state.local==='same'){if(state.place==='standby')await switchProject(id);else notify('もう同じ中身を開いています。');shareMemory.setBase(id,row);return;}
-  if(state.local==='changed'||state.local==='both'){
-    openDialog('共有の方に置き換えますか？',renderShareReplace({mine,theirs:row,place:state.place}),async data=>{if(data.get('confirmed')!=='on')throw new Error('確認のチェックを入れてください。');await takeShared(id);},'共有の方を開く');return;
-  }
-  await takeShared(id);
-}
-async function takeShared(id){
-  if(pendingPhoto)throw new Error('未保存の写真があります。再試行か取消をしてから開いてください。');
-  showProgress('共有の工事を読み込み中…');
-  const {info,file}=await cancellable(signal=>readShared(share.folder,id,{signal,onProgress:shareBytes('共有から読み込み中…')}));
-  const data=await cancellable(signal=>importWorkPackage(file,{onProgress:showProgress,validateImage,signal}));
-  if(data.project.id!==id)throw new Error('共有の作業ZIPの中身が、一覧の工事と違います。保存した人に確かめてください。');
-  delete data.project.trial;
-  const other=project&&project.id!==id?project.name:'';
-  if(standbyRows.some(item=>item.id===id)){await placeStandby(data,{replace:true,zipDirty:false});await switchProject(id);}
-  else{if(project?.id===id)nameDrafts.clear();await replaceWork(data.project,data.originals,data.bundleId||null,{keepTrial:true});mode='field';dirty=false;}
-  shareMemory.setBase(id,{rev:info.rev,updatedAt:data.project.updatedAt,savedAt:info.savedAt});
-  window.scrollTo(0,0);notify(`共有の「${data.project.name}」を開きました（${shareSavedLabel(info)} の保存）。${other?`「${other}」は待機中に入れました。`:''}`);void refreshShare();
-}
-function shareListDialog(){
-  openDialog('共有の工事',`<div data-share-body>${renderShareBody(shareView())}</div>`,async()=>{},'閉じる');$('cancelDialog').hidden=true;filterShare();void refreshShare();
-}
-/** 共有のボタン（ホーム・見出し・小窓で共通）。扱ったら true。 */
-function handleShareButton(target){
-  const {shareOpen,shareAction}=target.dataset;if(!shareOpen&&!shareAction)return false;
-  if(shareOpen){const revision=modalRevision;void run(()=>openShared(shareOpen)).then(ok=>{if(ok&&revision===modalRevision&&$('editorDialog').open)$('editorDialog').close();});return true;}
-  if(shareAction==='save')void run(()=>saveToShare());
-  else if(shareAction==='connect')void run(connectShare).then(ok=>{if(ok)void refreshShare();});
-  else if(shareAction==='refresh')void refreshShare();
-  else if(shareAction==='list')shareListDialog();
-  else if(shareAction==='setup')shareSetupDialog();
-  return true;
-}
+// 会社の PC だけの部分（exe 版）を差し込む場所。ブラウザー版では null で、何も変わらない（desk.js）。
+const desk=createDesk({
+  $,run,notify,openDialog,showProgress,cancellable,render:()=>render(),updateDisabled,refreshStandby,placeStandby,clearWork,makePackage,markPackageSaved,replaceWork,
+  convertTrial:reason=>convertTrialDialog(reason),
+  get project(){return project;},get storage(){return storage;},get standbyRows(){return standbyRows;},get busy(){return busy;},get mode(){return mode;},get drafts(){return draftCounts();},
+  get trial(){return isTrialMode();},get pendingPhoto(){return pendingPhoto;},get modalRevision(){return modalRevision;},get transferView(){return transferView;},
+  opened(){mode='field';dirty=false;window.scrollTo(0,0);},
+  toHome(){mode='field';activeGroupId='';activeTargetId='';activeRecordId='';selectedTargetIds.clear();window.scrollTo(0,0);},
+  leave(){intentionalReload=true;},
+  clearDrafts(){boardDrafts.clear();reportDrafts.clear();nameDrafts.clear();pendingPaste=null;},
+});
+const isShared=(id,updatedAt,drafts)=>Boolean(desk?.isShared(id,updatedAt,drafts));
 
 function draftCounts(){return nameDrafts.size+boardDrafts.size+reportDrafts.size+(pendingPaste?1:0);}
 function renderResumeStatus(){
@@ -508,6 +379,7 @@ function validateSnapshot(next) {
 }
 
 async function persist(next, files, replace = false, nextBundleId = null, sessionOptions = {}) {
+  if(!replace)desk?.guardWrite();
   validateSnapshot(next);
   if (storage) {
     await cancellable(async signal=>{
@@ -574,7 +446,7 @@ async function parkToHome(){
   await sessionSaver.pause();
   const name=project.name;await storage.park(sessionSnapshot(project));
   resetWorkView();project=null;originals=new Map();bundleId=null;dirty=false;lastExportAt=null;
-  await refreshStandby();window.scrollTo(0,0);void refreshShare();
+  await refreshStandby();window.scrollTo(0,0);
   notify(`「${name}」を待機中に入れて、ホームに戻りました。「この工事を開く」で続きから始められます。`);
 }
 /** 待機中の工事を開く。今の工事は、書きかけも含めて待機中に入る。 */
@@ -589,7 +461,7 @@ async function switchProject(id){
   resetWorkView();
   project=restored;originals=saved.originals;bundleId=saved.bundleId;dirty=true;lastExportAt=null;
   const resume=saved.session?restoreSession(saved.session):null;
-  await refreshStandby();window.scrollTo(0,0);
+  await refreshStandby();window.scrollTo(0,0);await desk?.resume();
   notify(`「${project.name}」に切り替えました。${draftCounts()?`下書き${draftCounts()}件も戻しました。`:''}${resume?.issues.length?' 一部を戻せませんでした：'+resume.issues.join(' '):''}`,Boolean(resume?.issues.length));
 }
 function openRow(){
@@ -598,7 +470,7 @@ function openRow(){
 }
 async function standbyDialog(){
   await refreshStandby();
-  openDialog('工事を切り替える',renderStandbyDialog({open:project?openRow():null,rows:standbyRows,share:shareUsable()}),async()=>{},'閉じる');
+  openDialog('工事を切り替える',renderStandbyDialog({open:project?openRow():null,rows:standbyRows,handed:handedWorks().length}),async()=>{},'閉じる');
   $('cancelDialog').hidden=true;
 }
 async function saveStandbyPackage(id){
@@ -608,7 +480,7 @@ async function saveStandbyPackage(id){
 }
 function removeStandbyDialog(id){
   const row=standbyRows.find(item=>item.id===id);if(!row)throw new Error('待機中の工事が見つかりません。');
-  const handed=handedKeys.has(`${row.id}:${row.updatedAt}`)&&!row.drafts;
+  const handed=handedStore.has(`${row.id}:${row.updatedAt}`)&&!row.drafts;
   openDialog('待機中の工事を消す',renderStandbyRemove(row,{handed,shared:isShared(row.id,row.updatedAt,row.drafts)}),async data=>{
     if(data.get('confirmed')!=='on')throw new Error('確認のチェックを入れてください。');
     await storage.removeStandby(id);await refreshStandby();notify(`待機中の「${row.name}」を消しました。`);
@@ -618,6 +490,7 @@ function removeStandbyDialog(id){
 /** 一覧のボタン（小窓と最初の画面で共通）。扱ったら true。 */
 function handleStandbyButton(target){
   const {standbyOpen,standbyZip,standbyRemove,standbyNew,standbyZipOpen}=target.dataset;
+  if(target.dataset.action==='remove-handed'){handedDialog();return true;}
   if(standbyOpen){void run(()=>switchProject(standbyOpen)).then(ok=>{if(ok&&$('editorDialog').open)$('editorDialog').close();});return true;}
   if(standbyZip){const inDialog=$('editorDialog').open;void run(async()=>{await saveStandbyPackage(standbyZip);if(inDialog)await standbyDialog();});return true;}
   if(standbyRemove){removeStandbyDialog(standbyRemove);return true;}
@@ -772,17 +645,19 @@ function openDialog(title, body, submit, label = '保存') {
   $('editorForm').onchange = null;
   $('editorForm').oninput = null;
   modalSubmit = submit;
-  if($('cancelDialog'))$('cancelDialog').hidden=false;
+  if($('cancelDialog')){$('cancelDialog').hidden=false;$('cancelDialog').textContent='キャンセル';}
   if(!$('editorDialog').open)$('editorDialog').showModal();
 }
 
 async function startNewProject(name,routeName,workDate=dateToday(),{moreRoutes='',keepTrial=false}={}) {
   if(!String(routeName||'').trim())throw new Error('路線名を入力してください。');
+  desk?.requireMe();
   const next=createProject(name),route=addGroup(next,{kind:'路線',name:routeName});setProjectWorkDate(next,workDate,dateToday());
   for(const value of parseNameList(moreRoutes))addGroup(next,{kind:'路線',name:value});
   const parked=parksOnReplace(next,keepTrial)?project.name:'';
   await replaceWork(next, new Map(), null, {keepTrial});mode='field';activeGroupId=route.id;initialRouteName='';selectedTargetIds.clear();
   notify(`${parked?`「${parked}」は待機中に入れました。`:''}工事と路線${next.groups.length>1?`${next.groups.length}本`:''}を作成しました。「追加」から記録対象を登録してください。`);
+  await desk?.created();
 }
 // お試し：工事名・路線名・作業日を決めずに始め、作業ZIPの保存も求めない。あとで本番の工事にできる。
 const TRIAL_ROUTE='お試し路線';
@@ -793,7 +668,7 @@ async function startTrial(){
   notify('お試しを始めました。記録対象・写真・黒板・調書を自由に作成・削除できます。作業ZIPへの保存は不要です。');
 }
 function clearWork(message){
-  return (async()=>{await sessionSaver.pause();if(storage)await storage.clear();project=null;sessionSaver.reset();originals=new Map();boardDrafts.clear();reportDrafts.clear();nameDrafts.clear();pendingPaste=null;disclosureState.clear();closePhotoDrawer();revokeThumbnails();dirty=false;outputState.initialized=false;invalidateOutput();notify(message);})();
+  return (async()=>{await sessionSaver.pause();if(storage)await storage.clear();project=null;sessionSaver.reset();originals=new Map();bundleId=null;lastExportAt=null;boardDrafts.clear();reportDrafts.clear();nameDrafts.clear();pendingPaste=null;disclosureState.clear();closePhotoDrawer();revokeThumbnails();dirty=false;outputState.initialized=false;invalidateOutput();if(message)notify(message);})();
 }
 function endTrialDialog(){
   if(pendingPhoto)throw new Error('未保存の写真があります。再試行か取消をしてから終了してください。');
@@ -848,7 +723,8 @@ function convertTrialDialog(reason=''){
       next.name=name;if(route){const group=next.groups.find(g=>g.id===route.id);group.name=routeName;}
       setProjectWorkDate(next,workDate,dateToday());if(hasPhotos&&data.get('applyPhotos')==='on')setPhotosWorkDate(next,next.photos.map(photo=>photo.id),workDate);
       delete next.trial;
-    },'本番の工事にしました。作業の区切りで「↓ 作業ZIPを保存」を押してください。');
+    },desk?'本番の工事にしました。':'本番の工事にしました。作業の区切りで「↓ 作業ZIPを保存」を押してください。');
+    await desk?.created();
   },'本番の工事にする');
 }
 function newProjectDialog() {
@@ -856,6 +732,7 @@ function newProjectDialog() {
     floating.close();if($('workMenu'))$('workMenu').open=false;
     $('initialProjectName')?.focus();return;
   }
+  desk?.requireHome();
   // 作業ZIPに保存していない変更があれば、今の工事が消えることを知らせ、確認のチェックがないと始めない（お試しは保存不要）。
   const unsaved=dirty&&!isTrialMode()&&!storage;
   const parkNote=`<p class="dialog-note">今の工事「${esc(project.name)}」は、写真も書きかけもそのまま<strong>待機中</strong>に入ります。「工事を切り替える」でいつでも戻れます。</p>`;
@@ -1302,9 +1179,10 @@ async function openPrintOutput(){
 
 function finishWorkDialog(){
   if(isTrialMode()){endTrialDialog();return;}
+  if(desk){desk.finish();return;}
   if(pendingPhoto)throw new Error('未保存の写真があります。再試行か取消をしてから終了してください。');
   // 「スマホとつなぐ」で送り、相手が開いた後に何も直していなければ、ZIPの保存は求めない。
-  const handed=handedKeys.has(seikaKey())&&!draftCounts(),shared=isShared(project.id,project.updatedAt,draftCounts());let requested=handed||shared;
+  const handed=handedStore.has(seikaKey())&&!draftCounts(),shared=isShared(project.id,project.updatedAt,draftCounts());let requested=handed||shared;
   openDialog('作業を終了',`<p class="dialog-note">${esc(project.name)}（対象${project.targets.length}件・原本${project.photos.length}枚）をこの端末から消去します。${standbyRows.length?'待機中の工事は消えません。':''}${shared?'今の中身は共有フォルダーに保存済みです。「共有の工事」からまた開けます。':handed?'この工事は「スマホとつなぐ」で送り、相手の端末で開いたことを確認済みです。相手の画面で写真の枚数を確かめてから消去してください。':'先に作業ZIPを保存し、保存先を確認してください。'}</p><div class="dialog-fields">${actions(button('作業ZIPを保存',{id:'finishBackup'}))}${checkbox(shared?'共有に保存した工事を、この端末から消すことを確認しました':handed?'相手の端末に工事があることを確認しました':'作業ZIPを保存したことを確認しました',{name:'confirmed',required:true})}</div>`,async()=>{
     if(!requested)throw new Error('先に「作業ZIPを保存」を押してください。');
     await clearWork(`作業を終了しました。保存したZIPから再開できます。${standbyRows.length?`待機中の工事が${standbyRows.length}件あります。`:''}`);
@@ -1460,6 +1338,7 @@ function showImportReview(data, onReplaced = null) {
     if(asTrial)dirty=false;}
     else await placeStandby(data,{replace:Boolean(parked),zipDirty:Boolean(onReplaced)});
     onReplaced?.(asTrial,opened);
+    if(!asTrial&&opened)await desk?.created({imported:true});
     notify(!opened?`「${data.project.name}」を待機中に入れました（原本${data.project.photos.length}枚）。`:asTrial?`作業ZIPをお試しとして開きました（原本${data.project.photos.length}枚）。確認が終わったら「お試しを削除して最初に戻る」で消せます。`:`作業ZIPを開きました（原本${data.project.photos.length}枚）。`);
   }, '開く');
 }
@@ -1470,6 +1349,7 @@ async function placeStandby(data,{replace=false,zipDirty=true}={}){
 }
 /** 何件かの作業ZIPをまとめて入れる。無い工事は待機中へ、同じ工事があるものだけ工事ごとに選ぶ。items: [{file, received}] */
 async function receiveMany(items){
+  if(desk){await desk.receive(items);return;}
   if(!storage)throw new Error('一時保存を使えないため、まとめて入れられません。1件ずつ開いてください。');
   const read=file=>cancellable(signal=>importWorkPackage(file,{onProgress:showProgress,validateImage,signal}));
   const done=(item,placed)=>{if(item.received)placed?transferView.opened(item.received):transferView.keep(item.received);};
@@ -1526,13 +1406,39 @@ async function makePackage() {
 
 // ── スマホとつなぐ：工事を端末から端末へ直接送る。受け取った側は必ず「読み込む作業の確認」を通す ──
 // 送った工事を相手が開き、その後この端末で直していない時だけ、ZIPを保存しなくても作業を終了できる。
-const sentKeys=new Map(),handedKeys=new Set();
+// 渡し終えた印は、ページを開き直しても残す（後でまとめて消せるように）。
+const sentKeys=new Map(),handedStore=createHandedStore();
+/** この端末にある工事のうち、渡し終えて、その後何も直していないもの。 */
+function handedWorks(){
+  return [...(project&&!isTrialMode()&&!draftCounts()&&handedStore.has(seikaKey())?[{...openRow(),id:project.id,open:true}]:[]),...standbyRows.filter(row=>row.id!==project?.id&&!row.trial&&!row.drafts&&handedStore.has(`${row.id}:${row.updatedAt}`))];
+}
+/** 渡し終えた工事を、確かめてからこの端末から消す。asked … 渡した直後に出す時。 */
+function handedDialog(asked=false){
+  const rows=handedWorks();if(!rows.length){notify('渡し終えた工事はありません。');return;}
+  const rest=standbyRows.filter(row=>!rows.some(item=>item.id===row.id)).length+(project&&!rows.some(row=>row.open)?1:0);
+  openDialog(asked?'渡し終えました。この端末から消しますか？':'渡し終えた工事をまとめて消す',renderHandedRemove(rows,{asked,rest}),async()=>{
+    if(pendingPhoto)throw new Error('未保存の写真があります。再試行か取消をしてから消してください。');
+    // 画面を出している間に直した工事は、消さない。
+    const now=handedWorks(),targets=rows.filter(row=>now.some(item=>item.id===row.id));
+    for(const row of targets)if(!row.open)await storage.removeStandby(row.id);
+    if(targets.some(row=>row.open)){await clearWork('');mode='field';activeGroupId='';activeTargetId='';activeRecordId='';selectedTargetIds.clear();window.scrollTo(0,0);}
+    await refreshStandby();notify(`渡し終えた工事 ${targets.length}件を、この端末から消しました。`);
+  },'この端末から消す');
+  $('cancelDialog').textContent='残しておく';
+}
+// 続けて何件か渡す時は、全部渡し終わってから1回だけ聞く。
+let handedTimer=0;
+function askHanded(){
+  clearTimeout(handedTimer);
+  handedTimer=setTimeout(()=>{if(busy||transferView.sending||$('editorDialog').open){askHanded();return;}if(handedWorks().length)handedDialog(true);},1500);
+}
 const sendCounts=({slots,taken})=>({slots,taken});
-const transferView=createTransferView({
-  getProjects:()=>[...(project?[{id:project.id,open:true,name:project.name,routes:project.groups.filter(g=>g.kind==='路線').length,photos:project.photos.length,size:bytesLabel(project.photos.reduce((sum,photo)=>sum+photo.size,0)),trial:isTrialMode(),drafts:0,...sendCounts(openRow()),targets:project.targets.length,handed:handedKeys.has(seikaKey())}]:[]),
-    ...standbyRows.filter(row=>row.id!==project?.id).map(row=>({id:row.id,open:false,name:row.name,routes:row.routes.length,photos:row.photos,size:bytesLabel(row.bytes),trial:row.trial,drafts:row.drafts,...sendCounts(row),targets:row.targets,handed:handedKeys.has(`${row.id}:${row.updatedAt}`)}))],
+const transferView=createTransferView({baseURL:pairURL,
+  getProjects:()=>{const list=[...(project?[{id:project.id,open:true,name:project.name,routes:project.groups.filter(g=>g.kind==='路線').length,photos:project.photos.length,size:bytesLabel(project.photos.reduce((sum,photo)=>sum+photo.size,0)),trial:isTrialMode(),drafts:0,...sendCounts(openRow()),targets:project.targets.length,handed:handedStore.has(seikaKey())}]:[]),
+    ...standbyRows.filter(row=>row.id!==project?.id).map(row=>({id:row.id,open:false,name:row.name,routes:row.routes.length,photos:row.photos,size:bytesLabel(row.bytes),trial:row.trial,drafts:row.drafts,...sendCounts(row),targets:row.targets,handed:handedStore.has(`${row.id}:${row.updatedAt}`)}))];return desk?desk.projects(list):list;},
   build:async id=>{
     if(busy)throw new Error('ほかの処理が終わってから送ってください。');
+    const ready=await desk?.build(id);if(ready!==undefined)return ready;
     if(id===project?.id){
       if(pendingPhoto)throw new Error('未保存の写真があります。再試行か取消をしてから送ってください。');
       let made=null;await run(async()=>{if(project)made=await makePackage();});if(!made)return null;
@@ -1541,9 +1447,9 @@ const transferView=createTransferView({
     let made=null;await run(async()=>{const saved=await storage.readStandby(id),next=upgradeProject(saved.project);made={...await cancellable(signal=>exportWorkPackage(next,saved.originals,{onProgress:showProgress,signal})),key:`${saved.project.id}:${saved.project.updatedAt}`};});
     return made&&{...made,onSent:job=>sentKeys.set(job,made.key)};
   },
-  openReceived:(file,id)=>run(async()=>{showProgress('受け取った工事を確認中…');await refreshStandby();const data=await cancellable(signal=>importWorkPackage(file,{onProgress:showProgress,validateImage,signal}));transferView.hide();showImportReview(data,(asTrial,opened)=>{if(!asTrial&&opened)dirty=true;if(asTrial||!storage)transferView.keep(id);else transferView.opened(id);});}),
+  openReceived:(file,id)=>run(async()=>{if(desk){transferView.hide();await desk.receive([{file,received:id}]);return;}showProgress('受け取った工事を確認中…');await refreshStandby();const data=await cancellable(signal=>importWorkPackage(file,{onProgress:showProgress,validateImage,signal}));transferView.hide();showImportReview(data,(asTrial,opened)=>{if(!asTrial&&opened)dirty=true;if(asTrial||!storage)transferView.keep(id);else transferView.opened(id);});}),
   openMany:files=>run(async()=>{transferView.hide();await receiveMany(files.map(([id,file])=>({file,received:id})));}),
-  saveFile:download,notify,isBusy:()=>busy,onOpened:id=>{if(sentKeys.has(id))handedKeys.add(sentKeys.get(id));},
+  saveFile:download,notify,isBusy:()=>busy,onOpened:id=>{desk?.handed(id);if(sentKeys.has(id)){handedStore.add(sentKeys.get(id));if(!desk)askHanded();}},
 });
 $('transferStatus').onclick=()=>transferView.show();
 $('openTransfer').onclick=$('openTransferQuick').onclick=()=>{$('workMenu').open=false;transferView.show();};
@@ -1695,11 +1601,14 @@ async function retryPendingPhoto(){
   if(portrait&&pendingPhoto)portraitWarningDialog();
 }
 
-function emptyView(){return renderInitialView({name:initialProjectName,routeName:initialRouteName,moreRoutes:initialMoreRoutes,standby:standbyRows,share:shareView(),maxPhotos:LIMITS.photos,limitLabel:formatBytes(LIMITS.totalBytes)});}
+function emptyView(){
+  const fields={name:initialProjectName,routeName:initialRouteName,moreRoutes:initialMoreRoutes,maxPhotos:LIMITS.photos,limitLabel:formatBytes(LIMITS.totalBytes)};
+  return desk?desk.homeHTML(fields):renderInitialView({...fields,standby:standbyRows,handed:handedWorks().length,pcNote:isPC()});
+}
 function projectHeader(){
   const groups=[['__all__','全路線'],...(project.targets.some(t=>!t.groupId)?[['','路線未設定（旧データ）']]:[]),...project.groups.map(g=>[g.id,g.name])].map(([id,label])=>{const targets=project.targets.filter(t=>id==='__all__'||t.groupId===(id||null));return {id,label,count:targets.length,rest:project.groups.length>1?targets.filter(t=>!fieldDone(t)).length:undefined};});
   const models=project.targets.filter(t=>activeGroupId==='__all__'||t.groupId===(activeGroupId||null)).map(t=>{const slots=t.records.flatMap(r=>r.slots);return {id:t.id,useCase:t.useCase,taken:slots.filter(s=>s.status==='taken').length,required:slots.filter(s=>s.status!=='unnecessary').length,complete:slots.length>0&&slots.every(s=>['taken','unnecessary'].includes(s.status))};});
-  return renderProjectHeader({name:project.name,trial:isTrialMode(),storageAvailable:Boolean(storage),zipDirty:dirty,mode,groups,activeGroupId,standbyCount:standbyRows.length,share:shareHeader(),progressHTML:mode==='field'?renderTargetTabs(models,activeTargetId,useCaseFilter)+renderCaptureProgress(activeGroupId==='__all__'?summarize(project):summarize(project,activeGroupId||null)):''});
+  return renderProjectHeader({name:project.name,trial:isTrialMode(),storageAvailable:Boolean(storage),zipDirty:dirty,mode,groups,activeGroupId,standbyCount:standbyRows.length,desk:desk?.header()||null,progressHTML:mode==='field'?renderTargetTabs(models,activeTargetId,useCaseFilter)+renderCaptureProgress(activeGroupId==='__all__'?summarize(project):summarize(project,activeGroupId||null)):''});
 }
 // 現場での撮影が済んだか（TS出来形のスマホスクリーンショットは現地では関係ないので数えない）。
 function fieldDone(target){const slots=target.records.flatMap(r=>r.slots).filter(slot=>slot.name!=='スマホスクリーンショット');return slots.length>0&&slots.every(slot=>['taken','unnecessary'].includes(slot.status));}
@@ -1880,12 +1789,11 @@ $('closeDialog').onclick = $('cancelDialog').onclick = () => $('editorDialog').c
 $('seikaLinkNotice').onclick = () => run(openSeikaOutbox);
 $('dialogBody').addEventListener('click', event => {
   const standby = event.target.closest('button');
-  if (standby && !busy) { try { if (handleStandbyButton(standby)||handleShareButton(standby)) return; } catch (error) { notify(error.message, true); return; } }
+  if (standby && !busy) { try { if (handleStandbyButton(standby)||desk?.click(standby)) return; } catch (error) { notify(error.message, true); return; } }
   const all = event.target.closest('[data-seika-all]'), skip = event.target.closest('[data-seika-dismiss]');
   if (all) { $('dialogBody').querySelectorAll(`input[type="radio"][name^="pick:"][value="${all.dataset.seikaAll}"]`).forEach(input => { input.checked = true; }); modalEdited = true; }
   if (skip && !busy) { seikaLink.dismiss(skip.dataset.seikaDismiss); $('editorDialog').close(); notify('今回のデータは入れませんでした。成果作成でもう一度送ると、また知らせます。'); }
 });
-$('dialogBody').addEventListener('input',event=>{if(event.target.dataset.shareSearch!==undefined){share.query=event.target.value;filterShare();}});
 $('editorDialog').addEventListener('cancel',event=>{if(busy)event.preventDefault();});
 $('editorDialog').addEventListener('close',()=>{if(pendingCapture?.paste)pendingCapture=null;if(portraitPromptOpen){portraitPromptOpen=false;if(pendingPhoto&&!pendingPhoto.portraitOk)discardPortraitPhoto();}});
 $('editorForm').onsubmit = async event => {
@@ -1898,11 +1806,11 @@ $('cameraInput').onchange = receivePhoto;
 $('photoInput').onchange = receivePhoto;
 $('packageInput').onchange = event => {
   const chosen = [...(event.target.files ?? [])], file = chosen[0];
+  try { if (chosen.length === 1) { desk?.requireHome(); desk?.requireMe(); } } catch (error) { notify(error.message, true); return; }
   if (chosen.length > 1) { void run(() => receiveMany(chosen.map(item => ({ file: item, received: '' })))); return; }
   if (file) run(async () => { showProgress('作業ZIPを確認中…'); await refreshStandby(); showImportReview(await cancellable(signal=>importWorkPackage(file, { onProgress: showProgress, validateImage,signal }))); });
 };
 $('app').addEventListener('input', event => {
-  if(event.target.dataset?.shareSearch!==undefined){share.query=event.target.value;filterShare();return;}
   if(event.target.id==='initialProjectName'){initialProjectName=event.target.value;return;}
   if(!project&&event.target.name==='routeName'){initialRouteName=event.target.value;return;}
   if(!project&&event.target.name==='moreRoutes'){initialMoreRoutes=event.target.value;return;}
@@ -2062,7 +1970,7 @@ function handleWorkspaceClick(event) {
     if(button.dataset.action==='switch-project'){void run(standbyDialog);return;}
   if(button.dataset.action==='park-home'){void run(parkToHome);return;}
   if(button.dataset.action==='home-new-project'){$('initialProjectName')?.scrollIntoView({block:'center'});$('initialProjectName')?.focus({preventScroll:true});return;}
-    if(handleStandbyButton(button)||handleShareButton(button))return;
+    if(handleStandbyButton(button)||desk?.click(button))return;
     if (button.dataset.action === 'new') { newProjectDialog(); return; }
     if(button.dataset.action==='start-trial'){run(startTrial);return;}
     if(button.dataset.action==='convert-trial'){convertTrialDialog();return;}
@@ -2188,7 +2096,7 @@ $('previewDialog').addEventListener('close',()=>setPreviewEditing(false));
 $('prepareOffline').onclick=()=>run(()=>offlineManager.prepare());
 $('checkUpdate').onclick=()=>run(()=>offlineManager.checkForUpdate());
 $('applyUpdate').onclick=updateAppDialog;
-$('appGuide').onclick=()=>openDialog('アプリの使い方',renderGuide(),async()=>{},'閉じる');
+$('appGuide').onclick=()=>openDialog('アプリの使い方',(desk?.guideHTML()||'')+renderGuide(),async()=>{},'閉じる');
 $('boardCatalog').onclick=()=>openDialog('黒板一覧',`<p class="hint">5種類の黒板です。撮影画面で次の写真の形式を選べます。</p>${renderBoardChoices(null,{selectable:false})}`,async()=>{},'閉じる');
 document.addEventListener('click',event=>{
   const preview=event.target.closest('[data-preview-board]');
@@ -2241,12 +2149,13 @@ async function start() {
     storage = null; storageError = error.message;
     feedback.setStorageWarning(`${storageError} カメラ撮影は使えません。「写真から選ぶ」とZIPは使えます。再読み込みで作業が消えるため、作業ZIPに保存してください。`);
   }
+  // exe 版は、プログラムが exe の中に入っているので、圏外の準備は要らない。
   offlineManager=createOfflineManager({onChange:renderOffline});
-  offlineManager.start().catch(error=>notify(`圏外の準備状況を確認できません：${error.message}`,true));
+  if(!desk)offlineManager.start().catch(error=>notify(`圏外の準備状況を確認できません：${error.message}`,true));
   busy = false;
   render();
   seikaLink.start();
-  void startShare();
+  void desk?.start().catch(error=>notify(error.message,true));
   joinFromAddress();
   if(resume){
     const {view}=resume;

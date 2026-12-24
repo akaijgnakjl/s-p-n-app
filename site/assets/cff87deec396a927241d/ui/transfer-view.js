@@ -28,9 +28,9 @@ export const transferButton = ({ variant = 'primary', className = '' } = {}) => 
  * 工事の準備の具合。ready は、まとめて送る時に初めからチェックを付けるもの：
  * 点の登録が済んだ撮影前（PC → スマホ）と、全部撮り終えたもの（スマホ → PC）。途中・点なし・お試し・渡し済みは付けない。
  */
-export function transferReadiness({ trial, handed, targets, slots, taken }) {
+export function transferReadiness({ trial, handed, targets, slots, taken, auto = true }) {
   const rest = slots - taken, label = !targets ? '点がまだありません' : !rest ? '撮影済み' : !taken ? `撮影前（${targets}点）` : `撮影の途中・残り${rest}枠`;
-  return { label, ready: !trial && !handed && targets > 0 && (!rest || !taken) };
+  return { label, ready: auto && !trial && !handed && targets > 0 && (!rest || !taken) };
 }
 
 /**
@@ -38,12 +38,12 @@ export function transferReadiness({ trial, handed, targets, slots, taken }) {
  * build(id)：その工事の作業ZIP {blob, filename} を作る（失敗は例外）。openMany([[id, file]])：受け取った何件かをまとめて入れる。
  * openReceived(file, id)：受け取った作業ZIPを確かめて「読み込む作業の確認」を出す（今の工事を黙って置き換えない）。
  */
-export function createTransferView({ getProjects, build, openReceived, openMany, saveFile, notify, isBusy, onOpened = () => {} }) {
+export function createTransferView({ getProjects, build, openReceived, openMany, saveFile, notify, isBusy, onOpened = () => {}, baseURL }) {
   const $ = id => document.getElementById(id), dialog = $('transferDialog');
   const phone = () => matchMedia('(pointer:coarse)').matches && Math.min(screen.width, screen.height) < 820;
   const received = new Map(); let reader = null, reading = 0, shownURL = '', frame = 0, building = false, wasLinked = false, side = 'guest';
   const picks = new Map(); let waiting = null, pickKey = '', holdOpen = 0; // picks：送る・送らない（選んだ時だけ入る）
-  const transfer = createTransfer({
+  const transfer = createTransfer({ baseURL,
     onChange: schedule, onOffered: stopReading,
     onFile(file, id) { received.set(id, file); notify('工事のデータを受け取りました。');
       // 1件だけならすぐ確認を出す。続けて届く時は、そろってから「まとめて入れる」を押してもらう。
@@ -79,7 +79,7 @@ export function createTransferView({ getProjects, build, openReceived, openMany,
     send.textContent = building ? '送る準備をしています…' : only ? 'この工事を送る' : `チェックした工事を送る（${chosen.length}件）`;
     $('transferSendText').textContent = !projects.length ? 'この端末には工事がありません。相手の端末から送ってください。' : only?.trial ? 'お試しのままでは送れません。「本番の工事にする」を押してから送ってください。' : `${only ? `「${only.name}」（${lineOf(only)}）を送ります。` : '準備ができている工事（撮影前・撮影済み）に、初めからチェックが付いています。工事ごとに分けたまま、順番に送ります。'}送り終わるまで、両方の画面を開いたままにしてください。途中で切れても、続きから送ります。`;
     const box = $('transferPick'), key = JSON.stringify([only ? [] : projects.map(project => [project, picked(project)]), working]); if (key === pickKey) return; pickKey = key;
-    box.innerHTML = only || !projects.length ? '' : projects.map(project => checkbox(`${project.name}${project.open ? '（開いている）' : '（待機中）'}`, { checked: picked(project), attrs: { 'data-transfer-pick': project.id, disabled: working || !pickable(project) }, description: project.trial ? 'お試しのままでは送れません' : `${transferReadiness(project).label}・${lineOf(project)}${project.handed ? '・渡し済み' : ''}${project.drafts ? `・書きかけ ${project.drafts}件は入りません（開くと送れます）` : ''}` })).join('');
+    box.innerHTML = only || !projects.length ? '' : projects.map(project => checkbox(`${project.name}（${project.open ? '開いている' : project.place || '待機中'}）`, { checked: picked(project), attrs: { 'data-transfer-pick': project.id, disabled: working || !pickable(project) }, description: project.trial ? 'お試しのままでは送れません' : `${transferReadiness(project).label}・${lineOf(project)}${project.handed ? '・渡し済み' : ''}${project.drafts ? `・書きかけ ${project.drafts}件は入りません（開くと送れます）` : ''}` })).join('');
   }
   // 進み具合だけを書き換える（毎回作り直すと、「開く」を押せない瞬間ができるため）。
   function renderJobs() {
@@ -141,6 +141,8 @@ export function createTransferView({ getProjects, build, openReceived, openMany,
     /** お試しで開いた時：相手には「開いた」と知らせない（相手が工事を消さないように）。 */
     keep(id) { received.delete(id); document.querySelector(`[data-job="${CSS.escape(id)}"] .ui-actions`)?.remove(); },
     opened(id) { received.delete(id); document.querySelector(`[data-job="${CSS.escape(id)}"] .ui-actions`)?.remove(); transfer.tellOpened(id); },
-    refresh: schedule, get busy() { return building || transfer.busy || received.size > 0; },
+    /** 受け渡しをやめて片付ける（閉じる時）。 */
+    stop() { received.clear(); transfer.close(); },
+    refresh: schedule, get sending() { return building || transfer.busy; }, get busy() { return building || transfer.busy || received.size > 0; },
   };
 }
