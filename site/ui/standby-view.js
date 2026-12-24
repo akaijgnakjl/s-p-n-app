@@ -15,10 +15,10 @@ const card = (row, buttons, className = '') => `<article class="standby-card ${c
 const standbyCard = row => card(row, button('この工事を開く', { variant: 'primary', attrs: { 'data-standby-open': row.id, 'aria-label': `「${row.name}」を開く` } }) + (row.trial ? '' : button('作業ZIPを保存', { attrs: { 'data-standby-zip': row.id, 'aria-label': `「${row.name}」の作業ZIPを保存` } })) + button('消す', { variant: 'danger', attrs: { 'data-standby-remove': row.id, 'aria-label': `「${row.name}」を消す` } }));
 
 /** 渡し終えた工事が残っている時だけ出す。 */
-export const handedButton = count => count ? button(`渡し終えた工事をまとめて消す（${count}件）`, { variant: 'danger', attrs: { 'data-action': 'remove-handed', title: 'PC に入ったことを確かめた工事だけを、この端末から消します。押すと、消す前に確かめます' } }) : '';
+export const handedButton = count => count ? button(`渡し終えた工事をまとめて消す（${count}件）`, { variant: 'danger', attrs: { 'data-action': 'remove-handed', title: '相手の端末に入ったことを確かめた工事だけを、この端末から消します。押すと、消す前に確かめます' } }) : '';
 /** 渡し終えた工事を消す前の確認。 */
 export function renderHandedRemove(rows, { asked = false, rest = 0 } = {}) {
-  return `<p class="dialog-note"><strong>${rows.length}件の工事が、相手（PC）に入ったことを確認しました。</strong>この端末からは消してもよい工事です。</p><div class="standby-list">${rows.map(row => `<article class="standby-card"><div class="standby-text"><h4>${esc(row.name)} ${badge('渡し済み', { tone: 'success' })}</h4><p>${esc(routesLabel(row.routes))}</p><p>撮影 ${row.taken} / ${row.slots}枠 ・ ${esc(photoLabel(row))}</p></div></article>`).join('')}</div>${rest ? `<p class="hint keep">まだ渡していない工事 ${rest}件は、消えずに残ります。</p>` : ''}<p class="hint keep">${asked ? '不安な時は「残しておく」を押してください。あとで、最初の画面の「渡し終えた工事をまとめて消す」から、1回で消せます。' : '消した内容は元に戻せません。先に PC の一覧で、写真の枚数を確かめてください。'}</p>`;
+  return `<p class="dialog-note"><strong>${rows.length}件の工事が、相手の端末に入ったことを確認しました。</strong>この端末からは消してもよい工事です。</p><div class="standby-list">${rows.map(row => `<article class="standby-card"><div class="standby-text"><h4>${esc(row.name)} ${badge('渡し済み', { tone: 'success' })}</h4><p>${esc(routesLabel(row.routes))}</p><p>撮影 ${row.taken} / ${row.slots}枠 ・ ${esc(photoLabel(row))}</p></div></article>`).join('')}</div>${rest ? `<p class="hint keep">まだ渡していない工事 ${rest}件は、消えずに残ります。</p>` : ''}<p class="hint keep">${asked ? '不安な時は「残しておく」を押してください。あとで、最初の画面の「渡し終えた工事をまとめて消す」から、1回で消せます。' : '消した内容は元に戻せません。先に、渡した相手（PC の一覧など）で写真の枚数を確かめてください。'}</p>`;
 }
 /** 「工事を切り替える」の小窓。open は開いている工事（無ければ null）。 */
 export function renderStandbyDialog({ open = null, rows = [], handed = 0 } = {}) {

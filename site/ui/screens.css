@@ -566,6 +566,9 @@ main, body.has-project main { padding:var(--space-3); }
 .header-tools .transfer-status { border-color:#b7d9c0; background:#eaf6ee; color:#1d6b38; }
 .transfer-pick { display:grid; gap:var(--space-1); }
 .transfer-pick:empty { display:none; }
+.transfer-pick { max-height:44dvh; overflow:auto; }
+.transfer-find:not([hidden]) { display:grid; gap:var(--space-1); }
+.transfer-find input { width:100%; }
 .transfer-all:not([hidden]) { display:grid; gap:var(--space-2); padding:var(--space-3); border:1px solid var(--brand-line); border-radius:var(--control-radius); background:var(--brand-soft); }
 .transfer-panel { margin-bottom:var(--space-4); }
 /* 待機中の工事：切り替えの小窓と最初の画面で共通。 */
@@ -580,9 +583,6 @@ main, body.has-project main { padding:var(--space-3); }
 .standby-text p { margin:var(--space-half) 0 0; color:var(--muted); font-size:var(--font-data); overflow-wrap:anywhere; }
 .standby-text p.standby-unsaved { color:var(--warning); font-weight:700; }
 .standby-actions { margin:0; flex-wrap:wrap; }
-.share-list { max-height:min(60vh,560px); overflow:auto; }
-.share-search { width:100%; margin-bottom:var(--space-3); }
-.share-tools { margin-top:var(--space-3); }
 .share-save.is-changed { border-color:var(--warning); }
 .share-save.is-changed small { color:var(--warning); }
 .standby-compare { width:100%; border-collapse:collapse; margin-top:var(--space-2); font-size:var(--font-data); }
@@ -604,5 +604,15 @@ main, body.has-project main { padding:var(--space-3); }
   .workspace-sticky-nav > .summary-strip [data-action="open-gigafile"] { order:1; }
   .workspace-sticky-nav > .summary-strip [data-action="finish-work"] { order:2; flex:1 1 auto; }
   .workspace-sticky-nav > .summary-strip [data-action="open-transfer"] { order:2; flex:1 1 auto; border-color:var(--brand); color:var(--brand); }
+}
+/* スマホを横にした時：高さが足りないので、上に残すのは5つの作業のタブだけ（細く）にし、路線・用途・撮影完了の欄は一緒に流す。 */
+@media(orientation:landscape) and (max-height:500px) {
+  :root { --workspace-nav-height:40px !important; }
+  .workspace-sticky-nav { display:contents; }
+  .workspace-sticky-nav > * { margin-bottom:var(--space-2); }
+  .workspace-sticky-nav > .app-navigation { position:sticky; top:0; z-index:30; margin-bottom:var(--space-2); padding:2px; background:var(--canvas); border-bottom:1px solid var(--brand-line); }
+  .workspace-sticky-nav .app-navigation .button { flex-direction:row; gap:4px; min-height:34px; padding-block:2px; font-size:13px; line-height:1.2; }
+  .workspace-sticky-nav > .work-place-legend { margin-bottom:0; }
+  .transfer-pick { max-height:none; }
 }
 @media(max-width:480px) { .site-header:has(#transferStatus:not([hidden])) .brand > span:last-child { display:none; } }

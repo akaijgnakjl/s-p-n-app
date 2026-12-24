@@ -190,7 +190,7 @@ export function createTransfer({ onChange = () => {}, onFile = () => {}, onOpene
     if (m.t === 'ack' && out?.id === m.id && !out.done) { out.acked = m.i + 1; out.tick?.(); return; }
     if ((m.t === 'done' || m.t === 'fail') && out?.id === m.id && !out.done) {
       out.done = true; out.gen++; const s = (Date.now() - out.start) / 1000, size = out.file.size; out.file = null;
-      if (m.t === 'done') { log(`送り終わり：${sizeLabel(size)}・${s.toFixed(1)}秒`); ended(out.job, true, `送り終わりました（${sizeLabel(size)}・${s.toFixed(1)}秒）。相手の画面で「開く」を押してください。`); }
+      if (m.t === 'done') { log(`送り終わり：${sizeLabel(size)}・${s.toFixed(1)}秒`); ended(out.job, true, `送り終わりました（${sizeLabel(size)}・${s.toFixed(1)}秒）。相手の画面に「この工事を開く」が出たら、押してください。`); }
       else { log('送りの失敗：相手が受け取れなかった'); ended(out.job, false, '送れませんでした。もう一度「送る」を押してください。'); }
       nextOut(); return;
     }

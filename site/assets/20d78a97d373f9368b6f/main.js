@@ -1433,7 +1433,7 @@ function askHanded(){
   handedTimer=setTimeout(()=>{if(busy||transferView.sending||$('editorDialog').open){askHanded();return;}if(handedWorks().length)handedDialog(true);},1500);
 }
 const sendCounts=({slots,taken})=>({slots,taken});
-const transferView=createTransferView({baseURL:pairURL,
+const transferView=createTransferView({baseURL:pairURL,autoReceive:Boolean(desk),
   getProjects:()=>{const list=[...(project?[{id:project.id,open:true,name:project.name,routes:project.groups.filter(g=>g.kind==='路線').length,photos:project.photos.length,size:bytesLabel(project.photos.reduce((sum,photo)=>sum+photo.size,0)),trial:isTrialMode(),drafts:0,...sendCounts(openRow()),targets:project.targets.length,handed:handedStore.has(seikaKey())}]:[]),
     ...standbyRows.filter(row=>row.id!==project?.id).map(row=>({id:row.id,open:false,name:row.name,routes:row.routes.length,photos:row.photos,size:bytesLabel(row.bytes),trial:row.trial,drafts:row.drafts,...sendCounts(row),targets:row.targets,handed:handedStore.has(`${row.id}:${row.updatedAt}`)}))];return desk?desk.projects(list):list;},
   build:async id=>{
@@ -1447,8 +1447,8 @@ const transferView=createTransferView({baseURL:pairURL,
     let made=null;await run(async()=>{const saved=await storage.readStandby(id),next=upgradeProject(saved.project);made={...await cancellable(signal=>exportWorkPackage(next,saved.originals,{onProgress:showProgress,signal})),key:`${saved.project.id}:${saved.project.updatedAt}`};});
     return made&&{...made,onSent:job=>sentKeys.set(job,made.key)};
   },
-  openReceived:(file,id)=>run(async()=>{if(desk){transferView.hide();await desk.receive([{file,received:id}]);return;}showProgress('受け取った工事を確認中…');await refreshStandby();const data=await cancellable(signal=>importWorkPackage(file,{onProgress:showProgress,validateImage,signal}));transferView.hide();showImportReview(data,(asTrial,opened)=>{if(!asTrial&&opened)dirty=true;if(asTrial||!storage)transferView.keep(id);else transferView.opened(id);});}),
-  openMany:files=>run(async()=>{transferView.hide();await receiveMany(files.map(([id,file])=>({file,received:id})));}),
+  openReceived:(file,id)=>run(async()=>{if(desk){await desk.receive([{file,received:id}]);return;}showProgress('受け取った工事を確認中…');await refreshStandby();const data=await cancellable(signal=>importWorkPackage(file,{onProgress:showProgress,validateImage,signal}));transferView.hide();showImportReview(data,(asTrial,opened)=>{if(!asTrial&&opened)dirty=true;if(asTrial||!storage)transferView.keep(id);else transferView.opened(id);});}),
+  openMany:files=>run(async()=>{if(!desk)transferView.hide();await receiveMany(files.map(([id,file])=>({file,received:id})));}),
   saveFile:download,notify,isBusy:()=>busy,onOpened:id=>{desk?.handed(id);if(sentKeys.has(id)){handedStore.add(sentKeys.get(id));if(!desk)askHanded();}},
 });
 $('transferStatus').onclick=()=>transferView.show();
